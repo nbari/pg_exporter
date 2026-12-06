@@ -155,6 +155,7 @@ these tests tie every panel query back to a metric the exporter actually produce
 
 | Test | Needs a database | What it catches |
 | --- | --- | --- |
+| `dashboard_defaults_to_a_selectable_one_minute_refresh` | no | an import default incompatible with Grafana instances requiring a one-minute refresh, or a missing picker option |
 | `dashboard_metrics_are_declared_in_source` | no | a panel querying a metric name that exists nowhere in `src/` (typos, renames) |
 | `dashboard_metrics_are_exported_by_collectors` | yes | a metric that exists as a string in the source but never actually reaches `/metrics` |
 | `conditional_metrics_are_still_referenced_by_the_dashboard` | no | stale `CONDITIONAL_METRICS` entries that would mask a real regression |

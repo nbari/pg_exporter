@@ -14925,7 +14925,7 @@
       "description": "Monitor pg_exporter's own performance and health. Enable with --collector.exporter flag."
     }
   ],
-  "refresh": "30s",
+  "refresh": "1m",
   "schemaVersion": 38,
   "style": "dark",
   "tags": [

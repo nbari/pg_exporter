@@ -5,7 +5,64 @@ mod common;
 use anyhow::Result;
 use pg_exporter::collectors::Collector;
 use pg_exporter::collectors::tls::connection_stats::ConnectionTlsCollector;
-use prometheus::Registry;
+use prometheus::{Registry, TextEncoder};
+use sqlx::postgres::PgPoolOptions;
+use std::collections::BTreeSet;
+
+#[tokio::test]
+async fn test_connection_tls_aggregates_sessions_and_clears_stale_series() -> Result<()> {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&common::get_test_dsn())
+        .await?;
+    // A session-local fixture makes cipher counts deterministic on both TLS and plain servers.
+    sqlx::query("CREATE TEMP TABLE pg_stat_ssl (ssl bool, version text, cipher text, bits int)")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO pg_temp.pg_stat_ssl VALUES
+         (true, 'TLSv1.3', 'AES256', 256), (true, 'TLSv1.3', 'AES128', 128),
+         (true, 'TLSv1.2', 'AES128', NULL), (true, NULL, NULL, NULL),
+         (false, NULL, NULL, NULL)",
+    )
+    .execute(&pool)
+    .await?;
+
+    let collector = ConnectionTlsCollector::new();
+    let registry = Registry::new();
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+    let output = TextEncoder::new().encode_to_string(&registry.gather())?;
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("pg_"))
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "pg_ssl_connections_total 4",
+            "pg_ssl_connection_bits_avg 192",
+            r#"pg_ssl_connections_by_version{version="TLSv1.3"} 2"#,
+            r#"pg_ssl_connections_by_version{version="TLSv1.2"} 1"#,
+            r#"pg_ssl_connections_by_cipher{cipher="AES128"} 2"#,
+            r#"pg_ssl_connections_by_cipher{cipher="AES256"} 1"#,
+        ])
+    );
+
+    sqlx::query("TRUNCATE pg_temp.pg_stat_ssl")
+        .execute(&pool)
+        .await?;
+    collector.collect(&pool).await?;
+    let output = TextEncoder::new().encode_to_string(&registry.gather())?;
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("pg_"))
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["pg_ssl_connections_total 0", "pg_ssl_connection_bits_avg 0"])
+    );
+    pool.close().await;
+    Ok(())
+}
 
 #[tokio::test]
 async fn test_connection_tls_collector_registers_without_error() -> Result<()> {

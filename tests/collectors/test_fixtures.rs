@@ -2,6 +2,7 @@
 
 use super::common;
 use anyhow::Result;
+use sqlx::ConnectOptions;
 use sqlx::postgres::PgConnectOptions;
 use std::str::FromStr;
 
@@ -54,6 +55,7 @@ fn test_derived_dsn_selects_the_requested_role() -> Result<()> {
             "{base} should derive a DSN for the probe role, got {derived}"
         );
         assert_eq!(options.get_database(), Some("test_isolated_1"));
+        assert_eq!(options.to_url_lossy().password(), Some("secret"));
     }
     Ok(())
 }

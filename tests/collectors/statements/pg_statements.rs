@@ -546,8 +546,11 @@ async fn test_pg_statements_collector_needs_no_catalog_probe() -> Result<()> {
         .execute(pool)
         .await;
     let outcome = async {
+        let password: String = sqlx::query_scalar("SELECT pg_catalog.gen_random_uuid()::text")
+            .fetch_one(pool)
+            .await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE ROLE {ROLE} LOGIN PASSWORD 'statements_probe' NOSUPERUSER IN ROLE pg_monitor"
+            "CREATE ROLE {ROLE} LOGIN PASSWORD '{password}' NOSUPERUSER IN ROLE pg_monitor"
         )))
         .execute(pool)
         .await?;
@@ -571,7 +574,7 @@ async fn test_pg_statements_collector_needs_no_catalog_probe() -> Result<()> {
                 &common::get_test_dsn(),
                 test_db.database_name(),
                 ROLE,
-                "statements_probe",
+                &password,
             )?)
             .await?;
         // The restriction must hold, or this test proves nothing.

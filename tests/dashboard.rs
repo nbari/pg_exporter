@@ -331,6 +331,19 @@ async fn scrape_all_with_fixtures() -> Result<(BTreeSet<String>, i32)> {
     Ok((exposed_metric_names(&scraped?), version))
 }
 
+/// Issue 47: some Grafana providers reject imports with a sub-minute refresh.
+#[test]
+fn dashboard_defaults_to_a_selectable_one_minute_refresh() -> Result<()> {
+    let dashboard: Value = serde_json::from_str(DASHBOARD)?;
+    let refresh = &dashboard["refresh"];
+    assert_eq!(refresh, "1m");
+    let intervals = dashboard["timepicker"]["refresh_intervals"]
+        .as_array()
+        .context("dashboard has no refresh intervals")?;
+    assert!(intervals.contains(refresh));
+    Ok(())
+}
+
 /// Cheap, no-database guard: a panel must not reference a metric name that does
 /// not exist anywhere in the source. Catches typos and renames immediately.
 #[test]

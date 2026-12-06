@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.5] - 2026-12-06
+
+### Fixed
+
+- The Grafana dashboard now defaults to a one-minute refresh so it can be imported
+  on instances that require at least 60 seconds. [#47](https://github.com/nbari/pg_exporter/issues/47)
+- The statements collector integration test generates a fresh password each time it
+  creates its temporary PostgreSQL monitoring role.
+
+### Changed
+
+- Updated compatible Rust dependencies, including `jiff` to 1.1.0 and `sysinfo` to 0.40.5.
+
 ## [0.22.4] - 2026-11-27
 
 ### Fixed
