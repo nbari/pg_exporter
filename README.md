@@ -468,24 +468,23 @@ Prometheus and Grafana stack in separate terminals:
     just restart-metrics
     just exercise-collectors --duration 120 --scale 100 --clients 10
 
-On a plain VM, the stack scrapes the host exporter at
-`host.containers.internal:9432`. The exporter must listen on an address the
-container can reach. To load this checkout’s dashboard and publish Grafana and
-Prometheus on VM loopback for SSH access, run:
+On a plain VM, Prometheus scrapes the host exporter at
+`host.containers.internal:9432`. With the exporter running, start Grafana on
+any available host port, for example 8080:
 
 ```sh
-PG_EXPORTER_METRICS_BIND=127.0.0.1 just restart-metrics
+just restart-metrics --port 8080
 ```
 
-On your laptop, keep this SSH tunnel open:
+From your laptop, open
+`http://<VM-IP>:8080/d/pg_exporter_monitoring/postgresql-monitoring-dashboard`.
+The default bind publishes on all VM interfaces. Allow TCP 8080 from your
+laptop or trusted network. The development stack enables anonymous Grafana
+admin. Grafana defaults to port 3000 and Prometheus to 9090. Use
+`--prometheus-port 19090` if you need a different Prometheus host port.
 
-```sh
-ssh -N -L 13000:127.0.0.1:3000 user@vm
-```
-
-Open the [PostgreSQL Monitoring Dashboard](http://localhost:13000/d/pg_exporter_monitoring/postgresql-monitoring-dashboard)
-on the laptop. Keep VM ports 3000 and 9090 private because the development
-stack enables anonymous Grafana admin.
+For loopback-only access, set `PG_EXPORTER_METRICS_BIND=127.0.0.1` when
+starting the stack and forward the chosen Grafana port over SSH.
 
 `just exercise-collectors` is the umbrella workflow. It sets up pgbench once, then
 runs mixed read/write load, session churn, statements, locks, table/index I/O,

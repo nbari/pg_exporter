@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Select host Grafana and Prometheus ports with `just restart-metrics --port 8080 --prometheus-port 19090`.
+
 - Add an opt-in bloat collector with separate catalog estimates for heap tables
   and B-tree indexes. Grafana ranks rewrite candidates by estimated excess bytes
   and shows the corresponding percentage for each relation.

@@ -416,7 +416,12 @@ validate-all: test validate-dashboard
   @echo "✅ All validations passed!"
 
 # Run local Prometheus + Grafana stack against exporter
-metrics target="host.containers.internal:9432" image="pg-exporter-metrics-stack" name="metrics-stack" prom_volume="prom_data":
+[arg("port", long="port", pattern="[1-9][0-9]{0,4}")]
+[arg("prometheus_port", long="prometheus-port", pattern="[1-9][0-9]{0,4}")]
+metrics target="host.containers.internal:9432" image="pg-exporter-metrics-stack" name="metrics-stack" prom_volume="prom_data" port="3000" prometheus_port="9090":
+  @if [ {{quote(port)}} -gt 65535 ] || [ {{quote(prometheus_port)}} -gt 65535 ] || [ {{quote(port)}} = {{quote(prometheus_port)}} ]; then \
+    echo "Choose distinct Grafana and Prometheus host ports between 1 and 65535." >&2; exit 1; \
+  fi
   # Build the stack image if it's missing so `just metrics` works without a manual build step
   if ! {{container_cmd}} image inspect "{{image}}" >/dev/null 2>&1; then \
     {{container_cmd}} build -t "{{image}}" grafana; \
@@ -434,7 +439,8 @@ metrics target="host.containers.internal:9432" image="pg-exporter-metrics-stack"
     -e GF_AUTH_ANONYMOUS_ENABLED=true \
     -e GF_AUTH_ANONYMOUS_ORG_ROLE=Admin \
     -e GF_SECURITY_DISABLE_LOGIN_FORM=true \
-    -p "${PG_EXPORTER_METRICS_BIND:+${PG_EXPORTER_METRICS_BIND}:}3000:3000" -p "${PG_EXPORTER_METRICS_BIND:+${PG_EXPORTER_METRICS_BIND}:}9090:9090" \
+    -p "${PG_EXPORTER_METRICS_BIND:+${PG_EXPORTER_METRICS_BIND}:}{{port}}:3000" \
+    -p "${PG_EXPORTER_METRICS_BIND:+${PG_EXPORTER_METRICS_BIND}:}{{prometheus_port}}:9090" \
     -v {{prom_volume}}:/var/lib/prometheus \
     {{image}}
 
@@ -450,6 +456,8 @@ metrics-dev-stop:
   @./scripts/metrics-dev down
 
 # Refresh the bundled dashboard, provisioning and entrypoint before replacing the host stack
-restart-metrics target="host.containers.internal:9432" image="pg-exporter-metrics-stack" name="metrics-stack" prom_volume="prom_data":
+[arg("port", long="port", pattern="[1-9][0-9]{0,4}")]
+[arg("prometheus_port", long="prometheus-port", pattern="[1-9][0-9]{0,4}")]
+restart-metrics target="host.containers.internal:9432" image="pg-exporter-metrics-stack" name="metrics-stack" prom_volume="prom_data" port="3000" prometheus_port="9090":
   {{container_cmd}} build -t {{quote(image)}} grafana
-  @just metrics {{quote(target)}} {{quote(image)}} {{quote(name)}} {{quote(prom_volume)}}
+  @just metrics --port {{quote(port)}} --prometheus-port {{quote(prometheus_port)}} {{quote(target)}} {{quote(image)}} {{quote(name)}} {{quote(prom_volume)}}
