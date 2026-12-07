@@ -460,12 +460,17 @@ backstop, not a substitute for the exporter's own concurrency bound. If monitori
 continue when ordinary slots are exhausted, see
 [Connection exhaustion and reserved monitoring slots](#connection-exhaustion-and-reserved-monitoring-slots).
 
-For local observability testing on the host, run the exporter and the bundled
-Prometheus and Grafana stack in separate terminals:
+For local observability testing on a plain host with Podman or Docker:
 
-    just postgres
-    just watch
-    just restart-metrics
+    just postgres         # starts local PostgreSQL on 127.0.0.1:5432
+    just watch            # runs the exporter in the foreground, with all collectors
+
+In a second terminal on the VM:
+
+    just restart-metrics  # starts the bundled Prometheus and Grafana stack
+
+For a test workload on the local database:
+
     just exercise-collectors --duration 120 --scale 100 --clients 10
 
 On a plain VM, Prometheus scrapes the host exporter at

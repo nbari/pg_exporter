@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Use the fully qualified PostgreSQL image for `just postgres` on Podman hosts
+  without a default registry. The recipe publishes the test database on loopback
+  and waits for PostgreSQL before enabling `pg_stat_statements`.
+
 - Start the bundled Grafana stack on base images providing only `/bin/sh`.
   `just restart-metrics` refreshes the image before replacing the container.
 

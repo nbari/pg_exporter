@@ -255,12 +255,20 @@ postgres version="latest":
     -e POSTGRES_USER=postgres \
     -e POSTGRES_HOST_AUTH_METHOD=trust \
     -e PGDATA=/db/data/{{ version }} \
-    -p 5432:5432 \
+    -p 127.0.0.1:5432:5432 \
     -v $(pwd)/db:/db{{ selinux_volume_flag }} \
     -v $(pwd)/db/config/postgres:/etc/postgresql/config{{ selinux_volume_flag }} \
     {{ if container_cmd == "podman" { "--userns keep-id:uid=" + uid + ",gid=" + gid + " --user " + uid + ":" + gid } else { "" } }} \
-    postgres:{{ version }} \
+    docker.io/library/postgres:{{ version }} \
     postgres -c config_file=/etc/postgresql/config/postgresql.conf
+  @{{container_cmd}} exec pg_exporter_postgres sh -ec ' \
+    tries=0; \
+    until pg_isready -q -h 127.0.0.1 -U postgres -d postgres; do \
+      tries=$((tries + 1)); \
+      [ "$tries" -lt 60 ] || { echo "PostgreSQL did not accept connections within 60 seconds." >&2; exit 1; }; \
+      sleep 1; \
+    done; \
+    exec psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"'
 
 jaeger:
   {{container_cmd}} run --rm -d --name jaeger \
