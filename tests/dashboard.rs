@@ -560,6 +560,26 @@ async fn temp_safeguard_settings_keep_their_sentinels() -> Result<()> {
     Ok(())
 }
 
+/// Grafana uses panel IDs in links even when the panel belongs to a collapsed row.
+#[test]
+fn dashboard_panel_ids_are_unique_across_rows() -> Result<()> {
+    let dashboard: Value = serde_json::from_str(DASHBOARD)?;
+    let mut panels: Vec<_> = dashboard["panels"]
+        .as_array()
+        .context("missing panels")?
+        .iter()
+        .collect();
+    let mut ids = BTreeSet::new();
+    while let Some(panel) = panels.pop() {
+        let id = panel["id"].as_u64().context("missing panel ID")?;
+        assert!(ids.insert(id), "duplicate ID {id} on {}", panel["title"]);
+        if let Some(children) = panel["panels"].as_array() {
+            panels.extend(children);
+        }
+    }
+    Ok(())
+}
+
 /// Keep the candidates table bounded to a snapshot and keep both metrics
 /// visible to the live scrape contract, including names in the selector.
 #[test]
