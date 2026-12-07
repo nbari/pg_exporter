@@ -223,6 +223,15 @@ both excess-space estimates, fillfactor, ranking, and series retirement. Other
 fixtures verify column visibility under `pg_monitor`, skip counts before ranking,
 and recovery after statistics or privileges change.
 
+Run `just validate-all` for both Rust feature configurations and dashboard
+validation. To measure the catalog query separately, run `just bench-bloat`
+(300 heaps) or `just bench-bloat 3000`. With PostgreSQL running locally, the
+benchmark creates and removes a disposable database, with two B-tree indexes
+and 40 rows per heap. It reports median execution time and maximum temporary
+blocks written across five warm runs as both `postgres` and `pg_monitor`.
+Inside DevPod, use `PG_HOST=postgres just bench-bloat`. Fixture creation,
+connection setup, and Prometheus/Grafana timings are outside the measurement.
+
 ## Index and Permit Timing Regressions
 
 `tests/index_scrape.rs` runs in its own process so configuration in process-wide cells does

@@ -154,6 +154,18 @@ just metrics-dev          # -> Grafana http://localhost:3000, Prometheus :9090
 just metrics-dev-stop     # stop them when done
 ```
 
+For a workspace on a VM, run `just metrics-dev` on the VM host. From your
+laptop, forward Grafana over SSH and keep the session open:
+
+```bash
+ssh -N -L 13000:127.0.0.1:3000 user@vm
+```
+
+Open the [PostgreSQL Monitoring Dashboard](http://localhost:13000/d/pg_exporter_monitoring/postgresql-monitoring-dashboard)
+on your laptop. The compose stack publishes Grafana and Prometheus on the VM
+and enables anonymous Grafana admin, so keep ports 3000 and 9090 private.
+`just watch` enables the bloat collector for the **Vacuum & Bloat Pressure** row.
+
 Why this is the agnostic approach:
 
 - Prometheus scrapes the exporter by **service name** (`app:9432`) over the shared

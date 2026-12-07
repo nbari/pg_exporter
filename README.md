@@ -460,11 +460,12 @@ backstop, not a substitute for the exporter's own concurrency bound. If monitori
 continue when ordinary slots are exhausted, see
 [Connection exhaustion and reserved monitoring slots](#connection-exhaustion-and-reserved-monitoring-slots).
 
-For comprehensive local observability testing with Prometheus and Grafana, run:
+For local observability testing on the host, run the exporter and the bundled
+Prometheus and Grafana stack in separate terminals:
 
     just postgres
     just watch
-    just metrics-dev
+    just metrics
     just exercise-collectors --duration 120 --scale 100 --clients 10
 
 `just exercise-collectors` is the umbrella workflow. It sets up pgbench once, then
@@ -508,7 +509,17 @@ for future writes.
 Enable `--collector.bloat` for the Grafana **Repack Candidates by Estimated
 Excess Bytes** panel. For each database, the collector reports up to
 `--bloat.top-n` heaps and the same number of B-tree indexes, ranked by estimated
-excess bytes after accounting for fillfactor.
+excess bytes after accounting for fillfactor. The panel shows the current top
+10 of each across the selected databases, with estimated excess bytes and the
+percentage of each relation’s main fork side by side.
+
+The collector runs one catalog query per included database on each scrape.
+It evaluates eligible relations before applying `--bloat.top-n`, so reducing
+that limit primarily reduces exported series. On large catalogs, the query
+can write temporary files. For frequent monitoring, you can run a separate
+exporter with only the bloat collector on a longer Prometheus scrape interval.
+Refreshing Grafana reads existing Prometheus samples. To measure query time and
+temporary writes locally, run `just bench-bloat` or `just bench-bloat 3000`.
 
 | Metrics | Coverage |
 | --- | --- |

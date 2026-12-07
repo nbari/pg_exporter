@@ -250,6 +250,10 @@ fn metric_names_from_dashboard(contents: &str, path: &str) -> Result<BTreeSet<St
     let dashboard: Value =
         serde_json::from_str(contents).with_context(|| format!("{path} is not valid JSON"))?;
     let labels = Regex::new(r"\{[^}]*\}")?;
+    // Instant tables can request multiple explicit metric names in one selector.
+    let name_list = Regex::new(
+        r#"__name__\s*=~?\s*"((?:pg|postgres)_[a-z0-9_]+(?:\|(?:pg|postgres)_[a-z0-9_]+)*)""#,
+    )?;
     let metric = Regex::new(r"\b(?:pg|postgres)_[a-z0-9_]+")?;
 
     let mut names = BTreeSet::new();
@@ -267,6 +271,9 @@ fn metric_names_from_dashboard(contents: &str, path: &str) -> Result<BTreeSet<St
             continue;
         };
         for expr in targets.iter().filter_map(|t| t["expr"].as_str()) {
+            for captures in name_list.captures_iter(expr) {
+                names.extend(captures[1].split('|').map(str::to_owned));
+            }
             for found in metric.find_iter(&labels.replace_all(expr, "")) {
                 names.insert(found.as_str().to_owned());
             }
@@ -550,6 +557,39 @@ async fn temp_safeguard_settings_keep_their_sentinels() -> Result<()> {
         );
     }
 
+    Ok(())
+}
+
+/// Keep the candidates table bounded to a snapshot and keep both metrics
+/// visible to the live scrape contract, including names in the selector.
+#[test]
+fn repack_candidates_use_one_instant_query_for_bytes_and_ratios() -> Result<()> {
+    let dashboard: Value = serde_json::from_str(DASHBOARD)?;
+    let panel = dashboard["panels"]
+        .as_array()
+        .context("dashboard has no panels array")?
+        .iter()
+        .find(|panel| panel["id"] == 2133)
+        .context("missing repack candidates panel")?;
+    assert_eq!(panel["type"], "table");
+    let targets = panel["targets"].as_array().context("missing queries")?;
+    let [query] = targets.as_slice() else {
+        anyhow::bail!("expected one repack query")
+    };
+    assert_eq!(query["instant"], true);
+    assert_eq!(query["range"], false);
+    let single_panel = serde_json::json!({"panels":[panel]}).to_string();
+    let actual = metric_names_from_dashboard(&single_panel, "repack panel")?;
+    let expected = [
+        "pg_table_bloat_bytes",
+        "pg_table_bloat_ratio",
+        "pg_index_bloat_bytes",
+        "pg_index_bloat_ratio",
+    ]
+    .map(String::from)
+    .into_iter()
+    .collect::<BTreeSet<_>>();
+    assert_eq!(actual, expected);
     Ok(())
 }
 

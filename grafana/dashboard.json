@@ -39,6 +39,12 @@
       "id": "gauge",
       "name": "Gauge",
       "version": ""
+    },
+    {
+      "type": "panel",
+      "id": "table",
+      "name": "Table",
+      "version": ""
     }
   ],
   "annotations": {
@@ -4139,55 +4145,35 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Largest estimated excess above fillfactor in heap tables and B-tree indexes. Enable --collector.bloat. Estimates depend on visible catalog statistics and their freshness. Confirm sustained excess before planning a table rewrite or an index rebuild.",
+      "description": "Current top 10 heaps and top 10 B-tree indexes by estimated excess bytes across the selected databases. Excess % is the share of the relation’s main fork above its fillfactor target. An empty Index cell identifies a heap. Requires --collector.bloat.",
       "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "hideFrom": {
-              "tooltip": false,
-              "viz": false,
-              "legend": false
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Excess bytes"
             },
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "unit",
+                "value": "bytes"
               }
             ]
           },
-          "unit": "bytes"
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Excess %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 6,
@@ -4197,18 +4183,13 @@
       },
       "id": 2133,
       "options": {
-        "legend": {
-          "calcs": [
-            "last"
-          ],
-          "displayMode": "table",
-          "placement": "right",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Excess bytes",
+            "desc": true
+          }
+        ]
       },
       "pluginVersion": "10.0.0",
       "targets": [
@@ -4217,22 +4198,61 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "topk(10, pg_table_bloat_bytes{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})",
-          "legendFormat": "heap {{datname}}.{{schemaname}}.{{relname}}",
+          "expr": "label_replace(\n  label_replace(\n    {__name__=~\"pg_table_bloat_bytes|pg_table_bloat_ratio|pg_index_bloat_bytes|pg_index_bloat_ratio\", job=\"$job\", instance=\"$instance\", datname=~\"$database\"}\n    and (\n      topk(10, pg_table_bloat_bytes{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})\n      or topk(10, pg_index_bloat_bytes{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})\n    ),\n    \"kind\", \"$1\", \"__name__\", \"pg_(table|index)_bloat_.*\"\n  ),\n  \"measure\", \"$1\", \"__name__\", \".*_(bytes|ratio)\"\n)",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "topk(10, pg_index_bloat_bytes{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})",
-          "legendFormat": "index {{datname}}.{{schemaname}}.{{indexrelname}}",
-          "refId": "B"
         }
       ],
       "title": "Repack Candidates by Estimated Excess Bytes",
-      "type": "timeseries"
+      "type": "table",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns",
+            "valueLabel": "measure",
+            "keepLabels": [
+              "kind",
+              "datname",
+              "schemaname",
+              "relname",
+              "indexrelname",
+              "measure"
+            ]
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "kind": true
+            },
+            "indexByName": {
+              "datname": 0,
+              "schemaname": 1,
+              "relname": 2,
+              "indexrelname": 3,
+              "bytes": 4,
+              "ratio": 5
+            },
+            "renameByName": {
+              "datname": "Database",
+              "schemaname": "Schema",
+              "relname": "Table",
+              "indexrelname": "Index",
+              "bytes": "Excess bytes",
+              "ratio": "Excess %"
+            }
+          }
+        }
+      ]
     },
     {
       "datasource": {

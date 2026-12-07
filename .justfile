@@ -403,6 +403,10 @@ test-tls version="16":
 
     echo "✅ TLS tests completed successfully!"
 
+# Measure catalog bloat estimation on a disposable local database (two indexes per heap)
+bench-bloat heaps="300":
+  @python3 scripts/benchmark/bloat.py {{quote(heaps)}}
+
 # Validate Grafana dashboard
 validate-dashboard:
   @./scripts/validate-dashboard.sh

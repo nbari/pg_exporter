@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add an opt-in bloat collector with separate catalog estimates for heap tables
-  and B-tree indexes. Grafana ranks rewrite candidates by estimated excess bytes.
+  and B-tree indexes. Grafana ranks rewrite candidates by estimated excess bytes
+  and shows the corresponding percentage for each relation.
   A companion gauge and panel count skipped candidates by database and reason.
   [#50](https://github.com/nbari/pg_exporter/issues/50)
 
