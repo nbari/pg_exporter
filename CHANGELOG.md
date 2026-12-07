@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Date pending changelog entries during signed version bumps and use the
   matching entry for release notes. Release retries reuse the tested commit's run.
 
+### Fixed
+
+- Start the bundled Grafana stack on base images providing only `/bin/sh`.
+  `just restart-metrics` refreshes the image before replacing the container.
+
 ## [0.22.5] - 2026-12-06
 
 ### Fixed

@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 TARGET="${EXPORTER_TARGET:-host.docker.internal:9432}"
 PROM_CONFIG="/opt/prometheus.yml"

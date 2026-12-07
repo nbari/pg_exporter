@@ -465,8 +465,27 @@ Prometheus and Grafana stack in separate terminals:
 
     just postgres
     just watch
-    just metrics
+    just restart-metrics
     just exercise-collectors --duration 120 --scale 100 --clients 10
+
+On a plain VM, the stack scrapes the host exporter at
+`host.containers.internal:9432`. The exporter must listen on an address the
+container can reach. To load this checkout’s dashboard and publish Grafana and
+Prometheus on VM loopback for SSH access, run:
+
+```sh
+PG_EXPORTER_METRICS_BIND=127.0.0.1 just restart-metrics
+```
+
+On your laptop, keep this SSH tunnel open:
+
+```sh
+ssh -N -L 13000:127.0.0.1:3000 user@vm
+```
+
+Open the [PostgreSQL Monitoring Dashboard](http://localhost:13000/d/pg_exporter_monitoring/postgresql-monitoring-dashboard)
+on the laptop. Keep VM ports 3000 and 9090 private because the development
+stack enables anonymous Grafana admin.
 
 `just exercise-collectors` is the umbrella workflow. It sets up pgbench once, then
 runs mixed read/write load, session churn, statements, locks, table/index I/O,

@@ -434,7 +434,7 @@ metrics target="host.containers.internal:9432" image="pg-exporter-metrics-stack"
     -e GF_AUTH_ANONYMOUS_ENABLED=true \
     -e GF_AUTH_ANONYMOUS_ORG_ROLE=Admin \
     -e GF_SECURITY_DISABLE_LOGIN_FORM=true \
-    -p 3000:3000 -p 9090:9090 \
+    -p "${PG_EXPORTER_METRICS_BIND:+${PG_EXPORTER_METRICS_BIND}:}3000:3000" -p "${PG_EXPORTER_METRICS_BIND:+${PG_EXPORTER_METRICS_BIND}:}9090:9090" \
     -v {{prom_volume}}:/var/lib/prometheus \
     {{image}}
 
@@ -449,65 +449,7 @@ metrics-dev:
 metrics-dev-stop:
   @./scripts/metrics-dev down
 
+# Refresh the bundled dashboard, provisioning and entrypoint before replacing the host stack
 restart-metrics target="host.containers.internal:9432" image="pg-exporter-metrics-stack" name="metrics-stack" prom_volume="prom_data":
-  #!/usr/bin/env bash
-  set -euo pipefail
-
-  echo "🛑 Stopping existing metrics-stack container..."
-  {{container_cmd}} rm -f {{name}} 2>/dev/null || true
-
-  echo "🔍 Checking if dashboard.json changed..."
-  REBUILD=0
-
-  # Check if image exists
-  if ! {{container_cmd}} image inspect "{{image}}" >/dev/null 2>&1; then
-    echo "📦 Image doesn't exist, will build..."
-    REBUILD=1
-  else
-    # Get image creation time
-    IMAGE_TIME=$({{container_cmd}} inspect {{image}} --format='{{{{.Created}}}}' 2>/dev/null || echo "")
-
-    if [ -n "$IMAGE_TIME" ]; then
-      # Convert image time to epoch (works with ISO 8601 format)
-      IMAGE_EPOCH=$(date -d "$IMAGE_TIME" +%s 2>/dev/null || echo "0")
-
-      # Get dashboard.json modification time
-      DASHBOARD_EPOCH=$(stat -c %Y grafana/dashboard.json 2>/dev/null || echo "0")
-
-      if [ "$DASHBOARD_EPOCH" -gt "$IMAGE_EPOCH" ]; then
-        echo "📊 Dashboard changed ($(date -d @$DASHBOARD_EPOCH '+%Y-%m-%d %H:%M:%S') > $(date -d @$IMAGE_EPOCH '+%Y-%m-%d %H:%M:%S')), rebuilding image..."
-        REBUILD=1
-      else
-        echo "✅ Dashboard unchanged, reusing existing image"
-      fi
-    else
-      echo "⚠️  Could not get image time, rebuilding to be safe..."
-      REBUILD=1
-    fi
-  fi
-
-  if [ "$REBUILD" -eq 1 ]; then
-    echo "🔨 Building Grafana stack image..."
-    {{container_cmd}} build -t "{{image}}" grafana
-  fi
-
-  if ! {{container_cmd}} volume inspect "{{prom_volume}}" >/dev/null 2>&1; then
-    echo "📦 Creating Prometheus volume..."
-    {{container_cmd}} volume create "{{prom_volume}}"
-  fi
-
-  echo "🚀 Starting metrics-stack container..."
-  {{container_cmd}} run -d \
-    --name {{name}} \
-    --add-host=host.containers.internal:host-gateway \
-    -e EXPORTER_TARGET={{target}} \
-    -e GF_AUTH_ANONYMOUS_ENABLED=true \
-    -e GF_AUTH_ANONYMOUS_ORG_ROLE=Admin \
-    -e GF_SECURITY_DISABLE_LOGIN_FORM=true \
-    -p 3000:3000 -p 9090:9090 \
-    -v {{prom_volume}}:/var/lib/prometheus \
-    {{image}}
-
-  echo "✅ Metrics stack restarted!"
-  echo "🌐 Grafana: http://localhost:3000"
-  echo "📊 Prometheus: http://localhost:9090"
+  {{container_cmd}} build -t {{quote(image)}} grafana
+  @just metrics {{quote(target)}} {{quote(image)}} {{quote(name)}} {{quote(prom_volume)}}
