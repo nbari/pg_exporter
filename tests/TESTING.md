@@ -234,6 +234,11 @@ connection setup, and Prometheus/Grafana timings are outside the measurement.
 
 ## Index and Permit Timing Regressions
 
+The connection tests check that a database dropped after discovery is skipped,
+while a database refusing connections still reports its PostgreSQL error.
+The index snapshot tests verify that a dropped database cannot mask failures
+in every remaining database.
+
 `tests/index_scrape.rs` runs in its own process so configuration in process-wide cells does
 not race unrelated tests. It compares all ten index metrics against the frozen pre-merge SQL
 in `tests/collectors/index/reference.sql`, checks exactly one session and one healthy query

@@ -152,9 +152,9 @@ impl Collector for PgSequencesCollector {
 
             let shared_pool = pool.clone();
             let default_db = get_default_database().map(std::string::ToString::to_string);
-            let mut tasks: JoinSet<Result<Vec<SequenceSample>>> = JoinSet::new();
+            let mut tasks: JoinSet<Result<Option<Vec<SequenceSample>>>> = JoinSet::new();
 
-            let num_dbs = dbs.len();
+            let mut num_dbs = dbs.len();
             for datname in dbs {
                 let shared_pool = shared_pool.clone();
                 let default_db = default_db.clone();
@@ -193,7 +193,7 @@ impl Collector for PgSequencesCollector {
                             return Err(anyhow!("pg_sequences: missing database query permit"));
                         };
                         match open_db_connection(&datname, permit).await {
-                            Ok(mut conn) => {
+                            Ok(Some(mut conn)) => {
                                 let result = sqlx::query(PG_SEQUENCES_QUERY)
                                     .fetch_all(&mut conn)
                                     .instrument(query_span)
@@ -201,14 +201,15 @@ impl Collector for PgSequencesCollector {
                                     .map_err(Into::into);
                                 finish_db_query(conn, permit, &datname, result).await
                             }
+                            Ok(None) => return Ok(None),
                             Err(e) => Err(e),
                         }
                     };
 
-                    Ok(rows_res?
+                    Ok(Some(rows_res?
                         .iter()
                         .map(Self::sample_from_row)
-                        .collect::<Vec<_>>())
+                        .collect::<Vec<_>>()))
                 });
                 tasks.spawn(task.instrument(Span::current()));
             }
@@ -218,7 +219,8 @@ impl Collector for PgSequencesCollector {
             let mut failed_db_count = 0;
             while let Some(joined) = tasks.join_next().await {
                 match joined {
-                    Ok(Ok(samples)) => all_samples.extend(samples),
+                    Ok(Ok(Some(samples))) => all_samples.extend(samples),
+                    Ok(Ok(None)) => num_dbs -= 1,
                     Ok(Err(e)) => {
                         error!(error=?e, "pg_sequences: task returned error");
                         failures.push(e.to_string());

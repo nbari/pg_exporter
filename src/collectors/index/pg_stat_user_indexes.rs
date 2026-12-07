@@ -72,14 +72,15 @@ struct DatabaseSamples {
 struct Snapshot {
     stats: Vec<IndexStatsSample>,
     unused: Vec<UnusedIndexSample>,
+    vanished: usize,
     stats_errors: Vec<String>,
     unused_errors: Vec<String>,
 }
 
 impl Snapshot {
-    fn record(&mut self, result: Result<DatabaseSamples>) {
+    fn record(&mut self, result: Result<Option<DatabaseSamples>>) {
         match result {
-            Ok(samples) => {
+            Ok(Some(samples)) => {
                 match samples.stats {
                     Ok(Some(sample)) => self.stats.push(sample),
                     Ok(None) => {}
@@ -91,6 +92,7 @@ impl Snapshot {
                     Err(error) => self.unused_errors.push(error.to_string()),
                 }
             }
+            Ok(None) => self.vanished += 1,
             Err(error) => {
                 let message = format!("{error:#}");
                 self.stats_errors.push(message.clone());
@@ -100,8 +102,9 @@ impl Snapshot {
     }
 
     fn validate(&self, num_dbs: usize) -> Result<()> {
-        let stats_failed = all_databases_failed(num_dbs, self.stats_errors.len());
-        let unused_failed = all_databases_failed(num_dbs, self.unused_errors.len());
+        let remaining_dbs = num_dbs - self.vanished;
+        let stats_failed = all_databases_failed(remaining_dbs, self.stats_errors.len());
+        let unused_failed = all_databases_failed(remaining_dbs, self.unused_errors.len());
         if stats_failed || unused_failed {
             return Err(anyhow!(
                 "index collection failed for ALL databases in a metric group: stats=[{}], unused=[{}]",
@@ -175,15 +178,17 @@ impl PgStatUserIndexesCollector {
         }
     }
 
-    async fn collect_database(pool: &PgPool, datname: &str) -> Result<DatabaseSamples> {
+    async fn collect_database(pool: &PgPool, datname: &str) -> Result<Option<DatabaseSamples>> {
         if get_default_database() == Some(datname) {
             let mut conn = pool.acquire().await?;
-            Self::query_database(&mut conn).await
+            Self::query_database(&mut conn).await.map(Some)
         } else {
             let permit = acquire_db_query_permit().await?;
-            let mut conn = open_db_connection(datname, &permit).await?;
+            let Some(mut conn) = open_db_connection(datname, &permit).await? else {
+                return Ok(None);
+            };
             let result = Self::query_database(&mut conn).await;
-            finish_db_query(conn, &permit, datname, result).await
+            finish_db_query(conn, &permit, datname, result).await.map(Some)
         }
     }
 }
@@ -254,6 +259,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vanished_databases_do_not_mask_total_failure_in_remaining_databases() {
+        let mut snapshot = Snapshot::default();
+        snapshot.record(Ok(None));
+        assert!(snapshot.validate(1).is_ok());
+        snapshot.record(Err(anyhow!("connect permission denied")));
+        assert!(snapshot.validate(2).is_err());
+    }
+
+    #[test]
     fn database_failure_preserves_error_chain_in_logs_and_scrape_errors() -> Result<()> {
         let error = anyhow::Error::from(sqlx::Error::Io(std::io::Error::new(
             std::io::ErrorKind::ConnectionRefused,
@@ -289,18 +303,18 @@ mod tests {
     fn failed_groups_are_accounted_independently() -> Result<()> {
         let mut snapshot = Snapshot::default();
         snapshot.validate(0)?;
-        snapshot.record(Ok(DatabaseSamples {
+        snapshot.record(Ok(Some(DatabaseSamples {
             stats: Ok(None),
             unused: Err(anyhow!("unreadable unused indexes")),
-        }));
+        })));
         assert!(
             snapshot.validate(1).is_err(),
             "a wholly unreadable group must fail the scrape"
         );
-        snapshot.record(Ok(DatabaseSamples {
+        snapshot.record(Ok(Some(DatabaseSamples {
             stats: Err(anyhow!("unreadable index statistics")),
             unused: Ok(None),
-        }));
+        })));
         snapshot.validate(2)?;
         snapshot.record(Err(anyhow!("connection failed")));
         assert_eq!(snapshot.stats_errors.len(), 2);

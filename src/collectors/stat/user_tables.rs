@@ -428,7 +428,7 @@ impl Collector for StatUserTablesCollector {
             // database must pass through the global per-database connection limiter.
             let mut tasks = JoinSet::new();
 
-            let num_dbs = dbs.len();
+            let mut num_dbs = dbs.len();
             for datname in dbs {
                 let shared_pool = shared_pool.clone();
                 let default_db = default_db.clone();
@@ -469,7 +469,7 @@ impl Collector for StatUserTablesCollector {
                             return Err(anyhow!("stat_user_tables: missing database query permit"));
                         };
                         match open_db_connection(&datname, permit).await {
-                            Ok(mut conn) => {
+                            Ok(Some(mut conn)) => {
                                 let result = sqlx::query(STAT_USER_TABLES_QUERY)
                                     .fetch_all(&mut conn)
                                     .instrument(query_span)
@@ -477,6 +477,7 @@ impl Collector for StatUserTablesCollector {
                                     .map_err(Into::into);
                                 finish_db_query(conn, permit, &datname, result).await
                             }
+                            Ok(None) => return Ok(None),
                             Err(e) => Err(e),
                         }
                     };
@@ -539,7 +540,7 @@ impl Collector for StatUserTablesCollector {
                         });
                     }
 
-                    Ok::<Vec<UserTableSample>, anyhow::Error>(samples)
+                    Ok::<_, anyhow::Error>(Some(samples))
                 });
                 tasks.spawn(task.instrument(Span::current()));
             }
@@ -549,9 +550,10 @@ impl Collector for StatUserTablesCollector {
             let mut failed_db_count = 0;
             while let Some(joined) = tasks.join_next().await {
                 match joined {
-                    Ok(Ok(samples)) => {
+                    Ok(Ok(Some(samples))) => {
                         all_samples.extend(samples);
                     }
+                    Ok(Ok(None)) => num_dbs -= 1,
                     Ok(Err(e)) => {
                         error!(error=?e, "stat_user_tables: task returned error");
                         failures.push(e.to_string());

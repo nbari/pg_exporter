@@ -147,7 +147,8 @@ const fn i64_to_f64(value: i64) -> f64 {
 /// Returns `true` when every per-database collection task failed, meaning the whole
 /// scrape should error instead of publishing an empty or partial snapshot.
 ///
-/// `failed_db_count` must count **all** databases that did not produce a result,
+/// `num_dbs` counts databases that were still present when collection was attempted.
+/// `failed_db_count` includes every failed or aborted task for those databases,
 /// including every task aborted by an aggregated join-wait timeout (each aborted
 /// pending task counts as one failed database). Counting an aggregated timeout as a
 /// single failure would let a total collection stall masquerade as "no data" and

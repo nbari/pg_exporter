@@ -211,7 +211,8 @@ impl VacuumProgressCollector {
         };
 
         let mut conn = match open_db_connection(datname, &permit).await {
-            Ok(conn) => conn,
+            Ok(Some(conn)) => conn,
+            Ok(None) => return None,
             Err(e) => {
                 debug!(database = %datname, error = %e, "vacuum_progress: cannot open connection to resolve table name");
                 return None;

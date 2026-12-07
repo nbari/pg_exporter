@@ -8,7 +8,7 @@
 //! so a future change cannot silently regress it.
 
 use super::common;
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use pg_exporter::collectors::util::{
     acquire_db_query_permit, get_max_db_concurrency, open_db_connection,
 };
@@ -36,8 +36,12 @@ async fn open_db_connection_is_fresh_and_ephemeral() -> Result<()> {
     // pool cache would hand back the same reused connection (identical backend PID).
     let permit1 = acquire_db_query_permit().await?;
     let permit2 = acquire_db_query_permit().await?;
-    let mut c1 = open_db_connection(&dbname, &permit1).await?;
-    let mut c2 = open_db_connection(&dbname, &permit2).await?;
+    let mut c1 = open_db_connection(&dbname, &permit1)
+        .await?
+        .context("fixture database disappeared")?;
+    let mut c2 = open_db_connection(&dbname, &permit2)
+        .await?
+        .context("fixture database disappeared")?;
     let pid1: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut c1)
         .await?;
@@ -74,6 +78,35 @@ async fn open_db_connection_is_fresh_and_ephemeral() -> Result<()> {
 
     admin.close().await;
     test_db.cleanup().await?;
+    Ok(())
+}
+
+/// A discovery result can outlive the database. Connection failures for a
+/// database that still exists must remain visible.
+#[tokio::test]
+async fn opening_a_dropped_database_returns_no_connection() -> Result<()> {
+    let _serial_guard = CONNECTION_TEST_LOCK.lock().await;
+    let admin = common::create_test_pool().await?;
+    let db = common::IsolatedTestDatabase::new("vanished_db").await?;
+    let name = db.database_name().to_owned();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ALTER DATABASE \"{}\" WITH ALLOW_CONNECTIONS false",
+        name.replace('"', "\"\"")
+    )))
+    .execute(&admin)
+    .await?;
+    let permit = acquire_db_query_permit().await?;
+    let Err(error) = open_db_connection(&name, &permit).await else {
+        anyhow::bail!("a database refusing connections must report an error");
+    };
+    let code = error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(sqlx::Error::as_database_error)
+        .and_then(sqlx::error::DatabaseError::code);
+    assert_eq!(code.as_deref(), Some("55000"));
+
+    db.cleanup().await?;
+    assert!(open_db_connection(&name, &permit).await?.is_none());
     Ok(())
 }
 
@@ -122,7 +155,9 @@ async fn per_database_connections_never_exceed_concurrency_limit() -> Result<()>
             // Open the real ephemeral per-database connection, then record how many are open
             // right now. Counting between open and the matching decrement (below) measures the
             // true simultaneous connection count while the permit is held.
-            let mut conn = open_db_connection(&dbname, &permit).await?;
+            let mut conn = open_db_connection(&dbname, &permit)
+                .await?
+                .context("fixture database disappeared")?;
             let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             observed_peak.fetch_max(now, Ordering::SeqCst);
 

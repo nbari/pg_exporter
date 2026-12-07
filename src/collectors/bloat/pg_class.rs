@@ -167,15 +167,17 @@ impl PgClassCollector {
     }
 
     #[instrument(name="db.query", skip(self, pool), fields(db.system="postgresql", db.sql.table="pg_class"))]
-    async fn estimates(&self, pool: &PgPool, datname: &str) -> Result<Vec<Sample>> {
+    async fn estimates(&self, pool: &PgPool, datname: &str) -> Result<Option<Vec<Sample>>> {
         let query = sqlx::query_as(ESTIMATES).bind(self.top_n);
         if get_default_database() == Some(datname) {
-            return Ok(query.fetch_all(pool).await?);
+            return Ok(Some(query.fetch_all(pool).await?));
         }
         let permit = acquire_db_query_permit().await?;
-        let mut conn = open_db_connection(datname, &permit).await?;
+        let Some(mut conn) = open_db_connection(datname, &permit).await? else {
+            return Ok(None);
+        };
         let result = query.fetch_all(&mut conn).await.map_err(Into::into);
-        finish_db_query(conn, &permit, datname, result).await
+        finish_db_query(conn, &permit, datname, result).await.map(Some)
     }
 }
 
@@ -205,16 +207,18 @@ impl Collector for PgClassCollector {
             let metrics = self.metrics.get_or_try_init(Metrics::new)?;
             let mut samples = Vec::new();
             let mut failures = Vec::new();
+            let mut num_dbs = databases.len();
             while let Some((database, result)) = pending.next().await {
                 match result {
-                    Ok(rows) => samples.push((database, rows)),
+                    Ok(Some(rows)) => samples.push((database, rows)),
+                    Ok(None) => num_dbs -= 1,
                     Err(error) => {
                         tracing::warn!(database, %error, "could not estimate relation bloat");
                         failures.push(format!("{database}: {error}"));
                     }
                 }
             }
-            if all_databases_failed(databases.len(), failures.len()) {
+            if all_databases_failed(num_dbs, failures.len()) {
                 bail!(
                     "bloat collection failed in every database: {}",
                     failures.join(", ")

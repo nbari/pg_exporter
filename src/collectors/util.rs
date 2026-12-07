@@ -740,10 +740,15 @@ pub fn connect_options_for_db(datname: &str) -> Result<PgConnectOptions> {
 /// connection-constrained clusters, e.g. AWS RDS). The default database must use the shared
 /// pool created at startup.
 ///
-/// # Errors
+/// Returns `None` if the database disappeared after discovery.
 ///
-/// Returns an error if called for the default database, or if the connection fails.
-pub async fn open_db_connection(datname: &str, _permit: &DbQueryPermit) -> Result<PgConnection> {
+/// # Errors
+/// Returns an error if called for the default database, or if the connection fails
+/// for another reason.
+pub async fn open_db_connection(
+    datname: &str,
+    _permit: &DbQueryPermit,
+) -> Result<Option<PgConnection>> {
     if let Some(def) = get_default_database()
         && def == datname
     {
@@ -754,14 +759,21 @@ pub async fn open_db_connection(datname: &str, _permit: &DbQueryPermit) -> Resul
 
     let opts = connect_options_for_db(datname)?;
     let connect_timeout = get_connect_timeout();
-    let conn = timeout(connect_timeout, PgConnection::connect_with(&opts))
+    let connection = timeout(connect_timeout, PgConnection::connect_with(&opts))
         .await
         .map_err(|_| {
             anyhow!(
                 "connecting to database {datname:?} exceeded connect timeout of {connect_timeout:?}"
             )
-        })??;
-    Ok(conn)
+        })?;
+    match connection {
+        Ok(conn) => Ok(Some(conn)),
+        Err(error) if is_undefined_database(&error) => {
+            tracing::debug!(database = datname, "database disappeared before connection");
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Close an ephemeral query's connection while its concurrency permit is still held.
