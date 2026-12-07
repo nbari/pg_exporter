@@ -248,7 +248,7 @@ preflight() {
     ssh_run "${BENCH_RUST_SSH}" \
         "command -v curl >/dev/null && command -v systemctl >/dev/null && test -x /usr/local/bin/pg_exporter"
     remote_version=$(ssh_run "${BENCH_RUST_SSH}" \
-        "/usr/local/bin/pg_exporter --version | awk '{print \$2}'")
+        "/usr/local/bin/pg_exporter -V | awk '{print \$2}'")
     remote_version=$(printf '%s' "${remote_version}" | tr -d '\r\n')
     if [[ "${remote_version}" != "${EXPECTED_EXPORTER_VERSION}" ]]; then
         err "Exporter host is running binary version ${remote_version}; expected ${EXPECTED_EXPORTER_VERSION}"

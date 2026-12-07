@@ -200,7 +200,11 @@ pub fn get_collector_config(matches: &ArgMatches) -> Result<CollectorConfig> {
             anyhow!("internal CLI error: missing resolved value for --system.process-memory")
         })?;
 
-    Ok(CollectorConfig::new(statements_top_n)
+    let mut config = CollectorConfig::new(statements_top_n);
+    config.bloat_top_n = *matches
+        .get_one::<i32>("bloat.top-n")
+        .ok_or_else(|| anyhow!("internal CLI error: missing resolved value for --bloat.top-n"))?;
+    Ok(config
         .with_statements_query_text_refresh(statements_query_text_refresh)
         .with_sequences_min_ratio(sequences_min_ratio)
         .with_system_process_memory(system_process_memory)

@@ -18,7 +18,7 @@ use tracing_futures::Instrument as _;
 ///
 /// This collector provides comprehensive index health monitoring including:
 /// - Index usage statistics (scans, tuples read/fetched)
-/// - Index size and bloat estimation
+/// - Index size and usage statistics
 /// - Unused index detection (`idx_scan` = 0)
 /// - Invalid index identification
 ///

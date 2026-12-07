@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Add an opt-in bloat collector with separate catalog estimates for heap tables
+  and B-tree indexes. Grafana ranks rewrite candidates by estimated excess bytes.
+  A companion gauge and panel count skipped candidates by database and reason.
+  [#50](https://github.com/nbari/pg_exporter/issues/50)
+
+### Changed
+
+- Update locked dependencies, including `serde_json` to 1.0.157 and `hyper` to 1.13.1.
+- Clarify that the existing dead-tuple metrics track vacuum pressure.
+- Report the short commit hash and commit date in `--version` when available.
+  The next line reports the compiled telemetry capability.
+- Date pending changelog entries during signed version bumps and use the
+  matching entry for release notes. Release retries reuse the tested commit's run.
+
 ## [0.22.5] - 2026-12-06
 
 ### Fixed

@@ -14,7 +14,7 @@ The `statements` collector tracks query performance metrics from PostgreSQL's `p
 
 This collector complements other collectors:
 - **`default`** - System-wide metrics (cache hit ratio, checkpoints, connections)
-- **`stat.user_tables`** - Table-level metrics (bloat, vacuum, DML rates)
+- **`stat.user_tables`** - Table-level metrics (dead tuples, vacuum, DML rates)
 - **`statements`** - Query-level metrics (execution time, frequency, I/O)
 
 Together, they provide complete visibility from system → table → query level.

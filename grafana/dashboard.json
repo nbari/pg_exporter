@@ -3530,9 +3530,9 @@
         "y": 129
       },
       "id": 105,
-      "title": "Vacuum & Bloat Pressure (requires --collector.vacuum + --collector.stat)",
+      "title": "Vacuum & Bloat Pressure (requires --collector.vacuum, --collector.stat and --collector.bloat)",
       "type": "row",
-      "description": "Predictive autovacuum pressure, dead tuple accumulation, estimated wasted space, freeze-age risk, and active vacuum execution. Use this row first for bloat diagnosis and repack candidates, then correlate with Table Statistics, Activity, and Database Size."
+      "description": "Track autovacuum thresholds, dead tuples, freeze risk, and vacuum progress. The repack panel uses catalog estimates of excess heap and B-tree space."
     },
     {
       "datasource": {
@@ -4139,7 +4139,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Top repack candidates by estimated dead space. To list tables by dead tuples / dead %, with size and last (auto)vacuum, run in psql:\n\n```sql\nSELECT schemaname, relname, n_dead_tup, n_live_tup,\n       CASE WHEN n_live_tup+n_dead_tup>0 THEN round(100.0*n_dead_tup/(n_live_tup+n_dead_tup),1) ELSE 0 END AS dead_pct,\n       pg_size_pretty(pg_relation_size(relid)) AS table_size, last_autovacuum\nFROM pg_stat_user_tables WHERE n_dead_tup>0 ORDER BY n_dead_tup DESC LIMIT 25;\n```\n\nAct: VACUUM (VERBOSE, ANALYZE) to reclaim for reuse, or pg_repack / VACUUM FULL to return space to the OS (VACUUM FULL takes ACCESS EXCLUSIVE -> maintenance window).",
+      "description": "Largest estimated excess above fillfactor in heap tables and B-tree indexes. Enable --collector.bloat. Estimates depend on visible catalog statistics and their freshness. Confirm sustained excess before planning a table rewrite or an index rebuild.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -4217,12 +4217,21 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "topk(10, pg_stat_user_tables_dead_tuple_size_bytes{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})",
-          "legendFormat": "{{datname}}.{{schemaname}}.{{relname}}",
+          "expr": "topk(10, pg_table_bloat_bytes{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})",
+          "legendFormat": "heap {{datname}}.{{schemaname}}.{{relname}}",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "topk(10, pg_index_bloat_bytes{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})",
+          "legendFormat": "index {{datname}}.{{schemaname}}.{{indexrelname}}",
+          "refId": "B"
         }
       ],
-      "title": "Top Repack Candidates by Estimated Dead Space",
+      "title": "Repack Candidates by Estimated Excess Bytes",
       "type": "timeseries"
     },
     {
@@ -4230,7 +4239,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Largest tables by on-disk size. Use together with bloat ratio and estimated dead space to prioritize which large tables are worth repacking first.",
+      "description": "Largest tables by on-disk size. Consult the excess-bytes panel to see how much heap space a rewrite might recover.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -4412,7 +4421,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Estimated bloat ratio derived from dead tuples versus total tuples. 0.5 means roughly 50% of tuples are dead, which is a practical threshold for tables that deserve immediate review for vacuum tuning or repack planning.",
+      "description": "Estimated share of rows awaiting vacuum. Check the autovacuum threshold and last vacuum time for tables with a sustained backlog.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -4464,7 +4473,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
         "y": 160
       },
@@ -4495,7 +4504,100 @@
           "refId": "A"
         }
       ],
-      "title": "Top Tables by Estimated Bloat Ratio",
+      "title": "Top Tables by Dead-Tuple Fraction",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "description": "Counts heap and B-tree candidates omitted before ranking. Missing statistics can mean a relation needs ANALYZE or the exporter cannot see the required column statistics. Each relation contributes to one reason.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            },
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 160
+      },
+      "id": 2138,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "pg_bloat_relations_skipped{job=\"$job\", instance=\"$instance\", datname=~\"$database\"}",
+          "legendFormat": "{{datname}} {{kind}} {{reason}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Relations Skipped by Bloat Estimation",
       "type": "timeseries"
     },
     {

@@ -34,7 +34,7 @@ queries show *which* session/query/table so you can act. Each honors `PG_HOST`/
 | `just long-running` | long-running + idle-in-transaction sessions | Long-Running Query Age / Idle in Transaction |
 | `just seq-scans` | tables likely missing an index | Avg Rows per Seq Scan / Seq Scan Rate |
 | `just connections` | connections by db/user/app/state | Connection Pool Utilization |
-| `just bloat` | top dead-tuple / repack candidates | Vacuum & Bloat Pressure |
+| `just bloat` | tables with the most dead tuples awaiting vacuum | Vacuum & Bloat Pressure |
 | `just top-queries` | top queries by total exec time | Query Performance |
 
 ---

@@ -45,6 +45,9 @@ fn build_collector(
                 config.statements.query_text_refresh,
             ),
         )),
+        "bloat" => Some(CollectorType::BloatCollector(
+            crate::collectors::BloatCollector::with_top_n(config.bloat_top_n),
+        )),
         "sequences" => Some(CollectorType::SequencesCollector(
             SequencesCollector::with_min_ratio(config.sequences.min_ratio),
         )),

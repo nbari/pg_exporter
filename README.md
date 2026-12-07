@@ -110,7 +110,7 @@ Grant `CONNECT` on every additional database queried by the multi-database `stat
 GRANT CONNECT ON DATABASE application_db TO postgres_exporter;
 ```
 
-The exporter does not need `SUPERUSER`, `REPLICATION`, `BYPASSRLS`, `pg_read_all_data`,
+The standard collectors do not need `SUPERUSER`, `REPLICATION`, `BYPASSRLS`, `pg_read_all_data`,
 `pg_signal_backend`, server-file roles, or `SELECT` on application tables. `pg_monitor`
 includes `pg_read_all_settings`, `pg_read_all_stats`, and `pg_stat_scan_tables`; it can expose
 sensitive operational information such as other users' query text, so reserve the login for
@@ -358,6 +358,7 @@ The following collectors are available:
 * `--collector.stat` [stat](src/collectors/stat/mod.rs) - Per-table `pg_stat_user_tables` stats plus block-I/O counters from `pg_statio_user_tables` (heap/index/TOAST cache hits vs disk reads); use the seq-scan vs index-scan signals to [find missing indexes](docs/diagnosing-database-pressure.md#3-missing-indexes) and the [buffer cache hit ratio](docs/diagnosing-database-pressure.md#34-buffer-cache-hit-ratio-io-pressure) to spot I/O pressure.
 * `--collector.stat_io` [stat_io](src/collectors/stat_io/mod.rs) - Cluster-wide I/O from `pg_stat_io` (PostgreSQL 16+), labeled by `backend_type`/`object`/`context`: `evictions` (a direct `shared_buffers`-pressure signal), read/write/extend byte throughput, and read/write/fsync timings (require `track_io_timing`). Reads only the shared pool (no per-database fan-out), so it is safe on connection-constrained clusters such as RDS/Aurora. Byte totals use the native `read_bytes`/`write_bytes`/`extend_bytes` columns on PostgreSQL 18+ and are derived from `op_bytes` on 16/17. See the [memory & I/O pressure diagnostics](docs/diagnosing-database-pressure.md#34-buffer-cache-hit-ratio-io-pressure).
 * `--collector.slru` [slru](src/collectors/slru/mod.rs) - SLRU cache counters from `pg_stat_slru` (PostgreSQL 13+), labeled by `name`: `pg_stat_slru_blks_hit_total` / `_blks_read_total` (subtransaction/multixact/CLOG cache pressure), plus zeroed/written/flushes/truncates. Sustained `subtrans`/`multixact` disk reads are the smoking gun for savepoint/subtransaction storms. Fixed low cardinality; reads only the shared pool.
+* `--collector.bloat` [bloat](src/collectors/bloat/mod.rs) - Catalog estimates of excess heap and B-tree space, ranked independently per database. `--bloat.top-n` (default 25, environment `PG_EXPORTER_BLOAT_TOP_N`) limits each ranking. See [Vacuum and bloat](#vacuum-and-bloat).
 * `--collector.temp` [temp](src/collectors/temp/README.md) - **Live** temporary-file footprint from `pg_ls_tmpdir()` (PostgreSQL 12+), labeled by `tablespace`: `pg_temp_files_current_bytes`, `pg_temp_files_current_count`, `pg_temp_files_oldest_age_seconds`. `pg_stat_database_temp_bytes` and the `pg_stat_statements` temp counters are *cumulative* and only update when a statement finishes, so a query that is still spilling is invisible to them — these gauges show what is on disk right now and are what catches a runaway sort before it fills the volume. Requires `pg_monitor` (or superuser); degrades to a warn-once no-op without it. Fixed low cardinality; reads only the shared pool. See the [temp-pressure diagnostics](docs/diagnosing-database-pressure.md#9-temporary-file-disk-pressure).
 * `--collector.replication` [replication](src/collectors/replication/mod.rs) - Standby lag, `pg_stat_replication`, and replication-slot state. Also exposes logical-slot spill/stream stats from `pg_stat_replication_slots` (`pg_stat_replication_slots_spill_bytes_total`, `_stream_bytes_total`, `_total_bytes_total`, ...; PostgreSQL 14+) to see when logical decoding spills large transactions to disk.
 * `--collector.index` [index](src/collectors/index/mod.rs) - Per-database index usage from `pg_stat_user_indexes` plus index block-I/O from `pg_statio_user_indexes` (`pg_index_idx_blks_hit_total` / `pg_index_idx_blks_read_total`).
@@ -406,7 +407,7 @@ Each active client-side scrape opens at most:
   connections until the first scrape), and idle connections are dropped after a two-minute
   maximum lifetime.
 * **`--collectors.max-db-concurrency` — `N`, default `2`.** The multi-database collectors
-  (`stat`, `index`, `sequences`) must open one connection *per non-default database* they query,
+  (`stat`, `index`, `bloat`, `sequences`) must open one connection *per non-default database* they query,
   because a PostgreSQL connection is tied to a single database. `N` is a global cap on how many
   of those run at the same time across all collectors. Each such connection is **ephemeral** —
   closed gracefully when its query finishes, with its slot held until shutdown completes.
@@ -496,18 +497,56 @@ sole continuous `/metrics` scraper. See
 [scripts/benchmark/README.md](scripts/benchmark/README.md) for the acceptance
 criteria and artifact workflow.
 
-For reclaiming physical space:
+### Vacuum and bloat
 
-- `VACUUM` reclaims dead tuples for PostgreSQL reuse, but usually does not return table space to the OS.
-- `ANALYZE` only refreshes planner statistics; it does not reclaim space.
-- `pg_repack` is the preferred low-downtime option when a large table or index remains bloated and you need to compact it.
-- `VACUUM FULL` rewrites the table and can return space to the OS, but it takes an `ACCESS EXCLUSIVE` lock and should be planned in a maintenance window.
+With `--collector.stat`, `pg_stat_user_tables_bloat_ratio` is the estimated
+fraction of rows awaiting vacuum. `pg_stat_user_tables_dead_tuple_size_bytes`
+multiplies that fraction by table size. Use both to investigate vacuum lag.
+Ordinary vacuum can clear the dead tuples while leaving free space in the file
+for future writes.
 
-In Grafana, the fastest way to spot likely `pg_repack` or `VACUUM FULL` candidates is the `Vacuum & Bloat Pressure` row, especially:
+Enable `--collector.bloat` for the Grafana **Repack Candidates by Estimated
+Excess Bytes** panel. For each database, the collector reports up to
+`--bloat.top-n` heaps and the same number of B-tree indexes, ranked by estimated
+excess bytes after accounting for fillfactor.
 
-- `Top Repack Candidates by Estimated Dead Space`
-- `Top Tables by Estimated Bloat Ratio`
-- `Top Tables by Table Size`
+| Metrics | Coverage |
+| --- | --- |
+| `pg_table_bloat_bytes`, `pg_table_bloat_ratio` | Heap main fork, by database, schema and table. TOAST storage and indexes are excluded. |
+| `pg_index_bloat_bytes`, `pg_index_bloat_ratio` | B-tree main fork, with an additional `indexrelname` label. |
+| `pg_bloat_relations_skipped` | Number of candidates omitted before ranking, by database, `kind` (heap or index) and `reason`. |
+
+The **Relations Skipped by Bloat Estimation** panel shows four series per
+successfully scraped database, including zeros. `missing_stats` means the
+catalog lacks a tuple estimate or the required column statistics are unavailable
+to the exporter role. A heap with a dropped column reports `dropped_column`
+first. An index whose stored column type differs from its source reports
+`unsupported_type` first. The counts apply to user heaps, populated heap materialized views and their
+valid, ready, full B-tree indexes on plain columns. Temporary relations,
+known zero-page relations and eligible candidates below the top-N cutoff do
+not contribute to these counts.
+
+Ratios range from 0 to 1. Estimates use catalog page and tuple counts, column
+widths and null fractions. They need no extension or relation scan. Fresh
+`ANALYZE` statistics improve the estimates. Tuple alignment, compression and
+B-tree deduplication can affect accuracy. Expression and partial indexes,
+temporary relations, and relations with insufficient statistics are omitted.
+A heap with a dropped column is also omitted because older rows can still hold
+its data. Eligible indexes on that table are estimated independently.
+Fixed-width columns with a validated non-null guarantee can be modeled from their definitions. Other
+columns need statistics visible to the exporter role in `pg_stats`. PostgreSQL
+limits that view to columns the role can read. With only the recommended
+`pg_monitor` grant, tables containing nullable or variable-width columns
+usually have no heap estimate. Their fixed-width, non-null indexes can still
+appear. To include a specific table, grant the exporter role `SELECT` on the
+columns whose widths or null fractions it needs, if access to those application
+values is appropriate. Row-level security can further limit statistics visibility.
+
+Confirm persistent excess and consider whether future writes will reuse the
+space before scheduling a rewrite. Options for heap compaction include
+`pg_repack`, PostgreSQL 19's `REPACK (CONCURRENTLY)`, and `VACUUM FULL` during a
+maintenance window. An isolated bloated index can be rebuilt separately.
+[PostgreSQL space recovery](https://www.postgresql.org/docs/current/routine-vacuuming.html#VACUUM-FOR-SPACE-RECOVERY) · [REPACK](https://www.postgresql.org/docs/19/sql-repack.html)
 
 ### Enabled by default
 

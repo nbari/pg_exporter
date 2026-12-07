@@ -66,7 +66,22 @@ fn version_reports_compiled_telemetry_capability() -> Result<()> {
     } else {
         "disabled"
     };
-    ensure!(String::from_utf8(output.stdout)?.contains(&format!("telemetry: {capability}")));
+    let stdout = String::from_utf8(output.stdout)?;
+    let mut lines = stdout.lines();
+    let version = env!("CARGO_PKG_VERSION");
+    let prefix = format!("pg_exporter {version}");
+    let suffix = lines.next().and_then(|line| line.strip_prefix(&prefix));
+    let metadata = regex::Regex::new(r"^ \([[:xdigit:]]{9}( \d{4}-\d{2}-\d{2})?\)$")?;
+    ensure!(
+        suffix.is_some_and(|s| s.is_empty() || metadata.is_match(s)),
+        "{stdout}"
+    );
+    ensure!(lines.next() == Some(format!("telemetry: {capability}").as_str()));
+    ensure!(lines.next().is_none());
+    let short = std::process::Command::new(env!("CARGO_BIN_EXE_pg_exporter"))
+        .arg("-V")
+        .output()?;
+    ensure!(short.status.success() && String::from_utf8(short.stdout)?.trim_end() == prefix);
     Ok(())
 }
 

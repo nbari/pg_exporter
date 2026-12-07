@@ -2,28 +2,15 @@ use clap::{
     Arg, ArgAction, ColorChoice, Command,
     builder::styling::{AnsiColor, Effects, Styles},
 };
-use std::sync::LazyLock;
 
 mod collectors;
 mod options;
+pub(crate) use options::DEFAULT_BLOAT_TOP_N;
 
 pub mod built_info {
     #![allow(clippy::doc_markdown)]
     include!(concat!(env!("OUT_DIR"), "/built.rs"));
 }
-
-static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
-    let git_hash = built_info::GIT_COMMIT_HASH.unwrap_or("unknown");
-    let telemetry = if cfg!(feature = "telemetry") {
-        "enabled"
-    } else {
-        "disabled"
-    };
-    format!(
-        "{} - {git_hash} (telemetry: {telemetry})",
-        env!("CARGO_PKG_VERSION")
-    )
-});
 
 #[must_use]
 pub fn new() -> Command {
@@ -36,7 +23,7 @@ pub fn new() -> Command {
     let cmd = Command::new("pg_exporter")
         .about("PostgreSQL metric exporter for Prometheus")
         .version(env!("CARGO_PKG_VERSION"))
-        .long_version(LONG_VERSION.as_str())
+        .long_version(concat!(env!("PG_EXPORTER_LONG_VERSION"), "\ntelemetry: ", env!("PG_EXPORTER_TELEMETRY")))
         .color(ColorChoice::Auto)
         .styles(styles)
         .arg(
@@ -425,17 +412,6 @@ mod tests {
             .collect();
 
         assert_eq!(excludes, vec!["db1", "db2", "db3"]);
-    }
-
-    #[test]
-    #[allow(clippy::unwrap_used)]
-    fn test_long_version_includes_git_hash() {
-        let command = new();
-        let long_version = command.get_long_version().unwrap().to_string();
-
-        // Should include version and git hash separated by " - "
-        assert!(long_version.contains(env!("CARGO_PKG_VERSION")));
-        assert!(long_version.contains(" - "));
     }
 
     #[test]

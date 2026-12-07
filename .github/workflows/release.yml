@@ -1,10 +1,6 @@
 ---
 name: Release
 
-# `just release` passes a request id and looks the run up by it, so it follows the run
-# it started and not somebody else's dispatch of the same commit.
-run-name: ${{ inputs.request != '' && format('Release ({0})', inputs.request) || 'Release' }}
-
 # Run manually on `develop` (`just release`). The commit is the one Test & Build already
 # passed on; nothing is bumped or committed here. The run builds that commit once and
 # publishes the GitHub release (which creates the tag), the crate and the container
@@ -19,12 +15,6 @@ on:
         description: >-
           The commit the operator means to release. `just release` passes develop's tip
           as it saw it; the guard refuses to release anything else. Empty skips the check.
-        required: false
-        default: ''
-      request:
-        description: >-
-          An id that names this run (shown in its title). `just release` generates one
-          to find the run it dispatched; leave empty when starting the run by hand.
         required: false
         default: ''
 
@@ -103,32 +93,13 @@ jobs:
           fi
           version="${INFO_VERSION}"
           package="${INFO_NAME}"
-          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Cargo.toml has no X.Y.Z version (found '${version}')."
-            exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/${version}" >/dev/null; then
-            echo "::error::${version} is already tagged; bump the version on develop first."
-            exit 1
-          fi
-          latest="$(git tag --list '[0-9]*.[0-9]*.[0-9]*' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
-          if [[ -n "${latest}" && "$(printf '%s\n%s\n' "${latest}" "${version}" | sort -V | tail -n 1)" != "${version}" ]]; then
-            echo "::error::${version} is below the latest release ${latest}; bump to a higher version."
-            exit 1
-          fi
+          bash .github/scripts/check-release-version.sh "$version"
+          if [[ -f CHANGELOG.md ]]; then bash .github/scripts/changelog.sh notes "$version" >/dev/null; fi
           if ! git merge-base --is-ancestor origin/main "${GITHUB_SHA}"; then
             echo "::error::main has commits that develop does not; merge main into develop first."
             exit 1
           fi
-          # `CI OK` is Test & Build's aggregate of every gating job; it must have
-          # succeeded on exactly this commit (a non-gating job, such as coverage, failing
-          # does not block the release). The script asks the Test & Build workflow itself
-          # and goes by its most recently completed run; see scripts/ci-ok-status.
-          ci_ok="$(scripts/ci-ok-status "${GITHUB_REPOSITORY}" "${GITHUB_SHA}")"
-          if [[ "${ci_ok}" != success ]]; then
-            echo "::error::CI OK is '${ci_ok}' in the latest completed Test & Build run of ${GITHUB_SHA}; wait for it to pass, or re-run its failed jobs."
-            exit 1
-          fi
+          bash .github/scripts/ci-ok-status.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
           {
             echo "version=${version}"
             echo "package=${package}"
@@ -452,24 +423,6 @@ jobs:
             exit 1
           fi
 
-      # The crate job asked this before the image was pushed. It is asked again here,
-      # right before the tag is created, because the builds in between take minutes and
-      # somebody else may have published the version meanwhile.
-      - name: Check crates.io can still take this version
-        shell: bash
-        run: |
-          set -euo pipefail
-          built="$(sha256sum "dist/${PACKAGE}-${VERSION}.crate" | cut -d' ' -f1)"
-          held="$(scripts/crates-io-checksum "${PACKAGE}" "${VERSION}")"
-          if [[ "${held}" == absent ]]; then
-            echo "${PACKAGE} ${VERSION} is not on crates.io yet."
-          elif [[ "${held}" == "${built}" ]]; then
-            echo "crates.io already holds this exact crate (${built})."
-          else
-            echo "::error::crates.io now holds ${PACKAGE} ${VERSION} as ${held}, but this run built ${built}; no release or tag was created. Bump the version."
-            exit 1
-          fi
-
       - name: Write the checksums
         run: |
           set -euo pipefail
@@ -482,26 +435,23 @@ jobs:
         with:
           subject-path: dist/*
 
-      # The notes are this version's section of CHANGELOG.md. Without one they fall back to
-      # the commit subjects since the previous release (version bumps left out). Either way
-      # every re-run writes the same text.
+      # Use commit subjects only for repositories without a changelog.
       - name: Write the release notes
         shell: bash
         run: |
           set -euo pipefail
-          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "${GITHUB_SHA}" 2>/dev/null || true)"
-          changes="$(awk -v version="${VERSION}" '
-            /^## \[/ { found = (index($0, "## [" version "]") == 1); next }
-            found { print }
-          ' CHANGELOG.md)"
-          if [[ -z "${changes//[[:space:]]/}" ]]; then
-            range="${GITHUB_SHA}"
+          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' --exclude "$VERSION" "$GITHUB_SHA" 2>/dev/null || true)"
+          if [[ -f CHANGELOG.md ]]; then
+            changes="$(bash .github/scripts/changelog.sh notes "$VERSION")"
+          else
+            range="$GITHUB_SHA"
             [[ -z "${previous}" ]] || range="${previous}..${GITHUB_SHA}"
-            subjects="$(git log --no-merges --format='- %s (%h)' "${range}" | grep -vE '^- bump version to [0-9]+\.[0-9]+\.[0-9]+ ' || true)"
-            changes="$(printf '## Changes\n\n%s\n' "${subjects:-- Only the version bump.}")"
+            changes="$(git log --no-merges --format='- %s (%h)' --extended-regexp --regexp-ignore-case \
+              --invert-grep --grep='^Bump version to [0-9]+\.[0-9]+\.[0-9]+$' "${range}")"
+            changes="$(printf '## Changes\n\n%s' "${changes:-- Only the version bump.}")"
           fi
           {
-            echo "${changes}"
+            printf '%s\n' "$changes"
             if [[ -n "${previous}" ]]; then
               echo
               echo "**Full changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${previous}...${VERSION}"
@@ -523,73 +473,12 @@ jobs:
             echo "gh attestation verify oci://${IMAGE}:${VERSION} --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml"
             echo '```'
             echo
-            echo "Built with Rust ${RUST}."
+            echo "Built from \`${GITHUB_SHA}\` with Rust ${RUST}."
           } > "${RUNNER_TEMP}/notes.md"
           cat "${RUNNER_TEMP}/notes.md"
 
-      # GitHub's Latest flag follows the highest version. It is decided here, right before
-      # it is set, because "Re-run failed jobs" keeps the guard's earlier answer: an older
-      # release finished late must not take the flag back from a newer one.
-      - name: Is this the latest release
-        id: latest
-        uses: ./.github/actions/release-is-latest
-        with:
-          tag: ${{ needs.guard.outputs.version }}
-          token: ${{ github.token }}
-
-      # Assets go on a draft first: publishing creates the tag at the tested commit, and
-      # an immutable release accepts no uploads afterwards. A draft left by a failed run
-      # is replaced; a published release is left alone.
-      - name: Create the release
-        shell: bash
-        env:
-          LATEST: ${{ steps.latest.outputs.latest }}
-        run: |
-          set -euo pipefail
-          if state="$(gh release view "${VERSION}" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [[ "${state}" == false ]]; then
-              echo "Release ${VERSION} is already published."
-              exit 0
-            fi
-            gh release delete "${VERSION}" --yes
-          fi
-          gh release create "${VERSION}" dist/* \
-            --draft \
-            --target "${GITHUB_SHA}" \
-            --title "${VERSION}" \
-            --notes-file "${RUNNER_TEMP}/notes.md"
-          if [[ "${LATEST}" != true && "${LATEST}" != false ]]; then
-            echo "::error::Could not tell whether ${VERSION} is the latest release (got '${LATEST}')."
-            exit 1
-          fi
-          gh release edit "${VERSION}" --draft=false --latest="${LATEST}"
-
-      # What a user can download must be exactly what was built, and the tag must sit on the
-      # tested commit. This also runs when a re-run finds the release already published.
-      - name: Check the published release
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" --jq '.object.sha')"
-          if [[ "${tag_sha}" != "${GITHUB_SHA}" ]]; then
-            echo "::error::Tag ${VERSION} points at ${tag_sha}, not at the tested commit ${GITHUB_SHA}."
-            exit 1
-          fi
-          expected="$(find dist -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)"
-          actual="$(gh release view "${VERSION}" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
-          if [[ "${actual}" != "${expected}" ]]; then
-            echo "::error::Release ${VERSION} holds: $(tr '\n' ' ' <<<"${actual}"); expected: $(tr '\n' ' ' <<<"${expected}")."
-            exit 1
-          fi
-          # The bytes too: download what a user would get and compare it with what was built.
-          published="${RUNNER_TEMP}/published"
-          rm -rf "${published}"
-          gh release download "${VERSION}" --dir "${published}"
-          if ! diff <(cd dist && sha256sum -- * | sort -k2) <(cd "${published}" && sha256sum -- * | sort -k2); then
-            echo "::error::The published files differ from the files that were built."
-            exit 1
-          fi
-          echo "Release ${VERSION} is on ${GITHUB_SHA} with $(wc -l <<<"${actual}") files."
+      - name: Publish and verify the GitHub release
+        run: bash .github/scripts/github-release.sh
 
   publish:
     name: Publish to crates.io

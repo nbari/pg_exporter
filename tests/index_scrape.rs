@@ -63,14 +63,16 @@ fn metric(registry: &Registry, name: &str, datname: &str) -> Option<i64> {
 }
 
 async fn seed_indexes(pool: &PgPool) -> Result<()> {
+    // Autovacuum can read index blocks between the reference and exporter
+    // snapshots. Keep the seeded relations idle while comparing exact counters.
     for statement in [
         "CREATE SCHEMA example",
-        "CREATE TABLE example.items (id bigint PRIMARY KEY, unused bigint, scanned bigint, unique_val bigint UNIQUE)",
+        "CREATE TABLE example.items (id bigint PRIMARY KEY, unused bigint, scanned bigint, unique_val bigint UNIQUE) WITH (autovacuum_enabled=false)",
         "INSERT INTO example.items SELECT g, g % 10, g, g FROM generate_series(1, 2000) g",
         "CREATE INDEX unused_idx ON example.items (unused)",
         "CREATE INDEX scanned_idx ON example.items (scanned)",
         "CREATE INDEX expression_idx ON example.items ((unused + 1)) WHERE unused > 0",
-        "CREATE MATERIALIZED VIEW example.materialized AS SELECT id FROM example.items",
+        "CREATE MATERIALIZED VIEW example.materialized WITH (autovacuum_enabled=false) AS SELECT id FROM example.items",
         "CREATE INDEX materialized_idx ON example.materialized (id)",
         "CREATE TABLE example.partitioned (id integer) PARTITION BY RANGE (id)",
         "CREATE TABLE example.partition_child PARTITION OF example.partitioned FOR VALUES FROM (0) TO (10)",

@@ -141,139 +141,24 @@ check-no-watch:
     fi
     echo "✅ No cargo watcher is running"
 
-# Private: bump the version, refresh dependencies, run tests, and commit (no push)
-_bump bump_kind: check-clean check-no-watch check-branch
+# Keep release metadata in the signed candidate alongside the Cargo version.
+export RELEASE_BUMP_FILES := `git ls-tree --name-only HEAD -- CHANGELOG.md grafana/dashboard.json 2>/dev/null || true`
+import '.justfiles/release.just'
+
+_release-bump-metadata version:
     #!/usr/bin/env bash
     set -euo pipefail
-
-    bump_kind="{{bump_kind}}"
-    version_files=(Cargo.toml Cargo.lock grafana/dashboard.json)
-
-    cleanup() {
-        status=$?
-        if [ $status -ne 0 ]; then
-            echo "↩️  Restoring version files after failure..."
-            rm -f grafana/dashboard.json.tmp
-            if ! git restore --staged --worktree --source=HEAD -- "${version_files[@]}"; then
-                echo "⚠️ Failed to restore ${version_files[*]} from HEAD; fix them manually."
-            fi
-        fi
-        exit $status
-    }
-    trap cleanup EXIT
-    # An interrupt must reach the cleanup with a failing status, whatever was running.
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-
-    previous_version=$(just version)
-    echo "ℹ️  Current version: ${previous_version}"
-
-    echo "🔧 Bumping ${bump_kind} version..."
-    cargo set-version --bump "${bump_kind}"
-    new_version=$(just version)
-    echo "📝 New version: ${new_version}"
-
-    validate_bump() {
-        local previous=$1 bump=$2 current=$3
-        IFS=. read -r prev_major prev_minor prev_patch <<<"${previous}"
-        IFS=. read -r new_major new_minor new_patch <<<"${current}"
-
-        case "${bump}" in
-            patch)
-                (( new_major == prev_major && new_minor == prev_minor && new_patch == prev_patch + 1 )) || { echo "❌ Expected patch bump from ${previous}, got ${current}"; exit 1; }
-                ;;
-            minor)
-                (( new_major == prev_major && new_minor == prev_minor + 1 && new_patch == 0 )) || { echo "❌ Expected minor bump from ${previous}, got ${current}"; exit 1; }
-                ;;
-            major)
-                (( new_major == prev_major + 1 && new_minor == 0 && new_patch == 0 )) || { echo "❌ Expected major bump from ${previous}, got ${current}"; exit 1; }
-                ;;
-        esac
-    }
-
-    validate_bump "${previous_version}" "${bump_kind}" "${new_version}"
-
-    echo "🔍 Verifying tag does not exist for ${new_version}..."
-    git fetch --tags --quiet
-    if git rev-parse -q --verify "refs/tags/${new_version}" >/dev/null 2>&1; then
-        echo "❌ Tag ${new_version} already exists!"
-        exit 1
-    fi
-
-    echo "🔄 Updating dependencies..."
-    cargo update
-
-    echo "📊 Updating Grafana dashboard version to ${new_version}..."
-    jq --arg ver "${new_version}" '
+    version={{quote(version)}}
+    if [[ -f CHANGELOG.md ]]; then bash .github/scripts/changelog.sh release "$version"; fi
+    jq --arg ver "$version" '
       .tags = ((.tags // []) | map(select(test("^[0-9]+\\.[0-9]+\\.[0-9]+") | not))) + [$ver] |
       .version = .version + 1
     ' grafana/dashboard.json > grafana/dashboard.json.tmp
     mv grafana/dashboard.json.tmp grafana/dashboard.json
 
-    echo "🧪 Running tests with new version (via just test)..."
-    just test
-
-    git add "${version_files[@]}"
-    git commit -m "bump version to ${new_version}"
-
-    echo "✅ Version bumped to ${new_version} (commit $(git rev-parse --short HEAD))."
-    echo "Next steps: push, fast-forward develop to this commit when Test & Build is green, then run 'just release'."
-
-# Bump version and commit (patch level)
-bump:
-    @just _bump patch
-
-# Bump minor version
-bump-minor:
-    @just _bump minor
-
-# Bump major version
-bump-major:
-    @just _bump major
-
-# Releases (see RELEASING.md): the version bump is done with `just bump` (or
-# `bump-minor`/`bump-major`) as the last commit of the work, and the Release workflow
-# builds and publishes that exact commit once CI passed.
-# `main` is moved here, after the run, because a protected branch refuses an update while
-# a `CI OK` check of the same commit is still pending (develop's own Test & Build).
-
-# Release develop: start the release workflow, follow it, then fast-forward main
+# Follow or dispatch the tested develop commit, then fast-forward main
 release:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    git fetch --quiet origin develop
-    sha="$(git rev-parse origin/develop)"
-    # The run is told which commit is meant: if develop moved in the meantime, its guard
-    # refuses instead of releasing something else. It also carries a request id, shown in
-    # its title, so the run followed below is the one dispatched here and never somebody
-    # else's run of the same commit, or simply "the latest". The run must carry exactly
-    # that title, on develop, for this commit, and be the only one that does.
-    request="$(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM}"
-    gh workflow run release.yml --ref develop -f sha="${sha}" -f request="${request}"
-    run=""
-    for _ in $(seq 30); do
-        run="$(gh run list --workflow release.yml --branch develop --event workflow_dispatch --limit 20 --json databaseId,displayTitle,headSha --jq "[.[] | select(.displayTitle == \"Release (${request})\" and .headSha == \"${sha}\")] | if length == 1 then .[0].databaseId else empty end")"
-        [[ -z "${run}" ]] || break
-        sleep 2
-    done
-    [[ -n "${run}" ]] || { echo "No single release run titled 'Release (${request})' appeared for ${sha}; look at the Actions page before trying again." >&2; exit 1; }
-    gh run watch "${run}" --exit-status
-    # develop's own Test & Build must have finished, and passed, before main can move.
-    ci=""
-    for _ in $(seq 30); do
-        ci="$(gh run list --workflow build.yml --branch develop --commit "${sha}" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-        [[ -z "${ci}" ]] || break
-        sleep 2
-    done
-    [[ -n "${ci}" ]] || { echo "No Test & Build run of develop for ${sha}; push it to main yourself when CI OK passed." >&2; exit 1; }
-    echo "Waiting for develop's Test & Build (run ${ci}) before moving main..."
-    # The run as a whole can fail while `CI OK` passed (coverage is reported, not a gate),
-    # so wait for it to finish and then ask for the check itself, the one `main` requires.
-    gh run watch "${ci}" > /dev/null || true
-    [[ "$(gh run view "${ci}" --json status --jq .status)" == completed ]] || { echo "Test & Build (run ${ci}) has not finished; when CI OK passed: git push origin ${sha}:refs/heads/main" >&2; exit 1; }
-    ci_ok="$(scripts/ci-ok-status "$(gh repo view --json nameWithOwner --jq .nameWithOwner)" "${sha}")"
-    [[ "${ci_ok}" == success ]] || { echo "CI OK is '${ci_ok}' on ${sha}; re-run the failed jobs of Test & Build, then: git push origin ${sha}:refs/heads/main" >&2; exit 1; }
-    git push origin "${sha}:refs/heads/main"
+    @bash .github/scripts/release-develop.sh
 
 # List every registered collector as a --collector.<name> flag
 collector-flags:
@@ -335,7 +220,7 @@ connections:
     PGPASSWORD="${PGPASSWORD:-postgres}" psql -h "${pg_host}" -p "${pg_port}" -U postgres \
         -d "${PGDATABASE:-postgres}" -P pager=off -f scripts/connections.sql
 
-# Show top tables by dead tuples (VACUUM / pg_repack candidates)
+# Show top tables by dead tuples awaiting vacuum
 bloat:
     #!/usr/bin/env bash
     set -euo pipefail

@@ -214,6 +214,15 @@ server behind it was upgraded, and requires a scrape with `stat_io` enabled to s
 to replace the cached value. Seeding a wrong version would race the version-gated
 collectors of any test sharing the process.
 
+## Bloat regression
+
+`cargo test --test bloat` creates an isolated database and scrapes it through the
+normal collector registry. The fixture removes rows throughout a heap and a
+B-tree, vacuums them, then compacts the table. It checks the dead-tuple fraction,
+both excess-space estimates, fillfactor, ranking, and series retirement. Other
+fixtures verify column visibility under `pg_monitor`, skip counts before ranking,
+and recovery after statistics or privileges change.
+
 ## Index and Permit Timing Regressions
 
 `tests/index_scrape.rs` runs in its own process so configuration in process-wide cells does

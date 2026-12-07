@@ -62,7 +62,7 @@ Clippy, or tests fail locally.
 - Handle missing extensions and version-specific features gracefully.
 - Keep behavior resilient when PostgreSQL is unavailable. `pg_up` should reflect DB state without crashing the exporter.
 - **Per-database connections must stay ephemeral.** The multi-database collectors (`stat`,
-  `index`, `sequences`) query non-default databases via `util::open_db_connection`, which
+  `index`, `bloat`, `sequences`) query non-default databases via `util::open_db_connection`, which
   opens a connection per scrape query and closes it on drop. Do **not** reintroduce a
   per-database connection/pool cache: caching pins ~one persistent connection per database,
   so the exporter's connection footprint would grow with the database count and exhaust

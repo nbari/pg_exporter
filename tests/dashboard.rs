@@ -184,7 +184,7 @@ async fn seed_scrape_fixtures(pool: &sqlx::PgPool) -> Result<()> {
             "INSERT INTO {SEED_TABLE} SELECT g, repeat('x', 64) FROM generate_series(1, 500) g"
         ),
         // An UPDATE and a DELETE give n_tup_upd / n_tup_hot_upd / n_tup_del and the dead
-        // tuples that back the bloat and autovacuum-threshold ratios.
+        // tuples that back the dead-tuple and autovacuum-threshold ratios.
         format!("UPDATE {SEED_TABLE} SET payload = repeat('y', 64) WHERE id % 3 = 0"),
         format!("DELETE FROM {SEED_TABLE} WHERE id % 7 = 0"),
         // A primary-key lookup populates idx_scan / idx_tup_fetch and the idx_blks_*

@@ -58,7 +58,7 @@ pub struct StatUserTablesCollector {
     tidx_blks_read: IntGaugeVec,
     tidx_blks_hit: IntGaugeVec,
 
-    // Bloat metrics (derived from tuple counts and sizes)
+    // Vacuum pressure derived from tuple counts and table size
     bloat_ratio: GaugeVec,
     dead_tuple_size_bytes: GaugeVec,
 
@@ -116,8 +116,8 @@ impl StatUserTablesCollector {
             autoanalyze_count: int_metric("pg_stat_user_tables_autoanalyze_count", "Number of times analyzed by autovacuum"),
             index_size_bytes: int_metric("pg_stat_user_tables_index_size_bytes", "Total disk space used by indexes on this table, in bytes"),
             table_size_bytes: int_metric("pg_stat_user_tables_table_size_bytes", "Total disk space used by this table, in bytes"),
-            bloat_ratio: gauge_metric("pg_stat_user_tables_bloat_ratio", "Estimated bloat ratio (dead tuples / total tuples)"),
-            dead_tuple_size_bytes: gauge_metric("pg_stat_user_tables_dead_tuple_size_bytes", "Estimated disk space used by dead tuples"),
+            bloat_ratio: gauge_metric("pg_stat_user_tables_bloat_ratio", "Estimated fraction of tuples awaiting vacuum (dead tuples / total tuples)"),
+            dead_tuple_size_bytes: gauge_metric("pg_stat_user_tables_dead_tuple_size_bytes", "Table size multiplied by the estimated fraction of dead tuples awaiting vacuum"),
             last_autovacuum_seconds_ago: gauge_metric("pg_stat_user_tables_last_autovacuum_seconds_ago", "Seconds since last autovacuum (alert when > 86400)"),
             last_autoanalyze_seconds_ago: gauge_metric("pg_stat_user_tables_last_autoanalyze_seconds_ago", "Seconds since last autoanalyze (alert when > 86400)"),
             never_autovacuumed: int_metric("pg_stat_user_tables_never_autovacuumed", "Whether the table has never been autovacuumed (1 = never autovacuumed)"),

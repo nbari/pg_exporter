@@ -3,6 +3,10 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use crate::collectors::{MAX_DB_QUERY_CONCURRENCY_LIMIT, system::ProcessMemorySource};
 
+pub(crate) const DEFAULT_BLOAT_TOP_N: i32 = 25;
+static BLOAT_TOP_N_TEXT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| DEFAULT_BLOAT_TOP_N.to_string());
+
 pub fn add_collector_option_args(cmd: Command) -> Command {
     cmd.arg(
         Arg::new("statements.top-n")
@@ -84,6 +88,15 @@ pub fn add_collector_option_args(cmd: Command) -> Command {
             .default_value(SCRAPE_TIMEOUT_MS_DEFAULT)
             .value_name("MS")
             .value_parser(value_parser!(NonZeroU64)),
+    )
+    .arg(
+        Arg::new("bloat.top-n")
+            .long("bloat.top-n")
+            .env("PG_EXPORTER_BLOAT_TOP_N")
+            .default_value(BLOAT_TOP_N_TEXT.as_str())
+            .value_parser(value_parser!(i32).range(1..))
+            .value_name("N")
+            .help("Maximum heap tables and B-tree indexes each to rank by estimated excess bytes per database"),
     )
     .arg(sequences_min_ratio_arg())
     .arg(system_process_memory_arg())

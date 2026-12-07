@@ -4,10 +4,8 @@
 #
 #   scripts/ci-ok-status <owner/repo> <sha>
 #
-# The release guard and `just release` both call this, so they agree on what "CI passed"
-# means. It reads the answer from the Test & Build workflow itself (build.yml), not from
-# a check that merely carries the name: any integration or workflow able to write checks
-# could publish its own `CI OK`.
+# Diagnostic across all Test & Build runs. The release gate uses
+# .github/scripts/ci-ok-status.sh for the develop push specifically.
 #
 # The commit is tested on the work branch and again on develop, and a run can be re-run,
 # so there can be several `CI OK` jobs. The one that completed last decides, wherever it

@@ -66,7 +66,7 @@ Tracks scrape performance and health across all collectors.
 
 Both are histograms with the same buckets as scrape duration. A cancelled/failed wait records
 time until cancellation/failure, and a dropped held permit records time until release, once.
-Labels identify the top-level `index`, `stat`, `sequences`, or `vacuum` collector. Series appear
+Labels identify the top-level `index`, `stat`, `bloat`, `sequences`, or `vacuum` collector. Series appear
 after that collector first uses a non-default-database permit; ordinary activity collection
 and default-database queries do not use this limiter. Metrics require `--collector.exporter`.
 

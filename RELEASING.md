@@ -22,18 +22,17 @@ the whole release is one workflow, [`release.yml`](.github/workflows/release.yml
 ## Release contract
 
 1. **Exact commit.** The release builds the commit `develop` points at, and the guard
-   refuses it unless the `CI OK` job that completed last for that exact SHA, in any
-   Test & Build run or re-run attempt, succeeded. `CI OK` covers formatting, Clippy, the
+   requires a successful `CI OK` on the Test & Build push to `develop` for that SHA.
+   `CI OK` covers formatting, Clippy, the
    test suite on every supported PostgreSQL major, both feature builds, both
    architectures, the Linux packages, the container image and the crate. `just release`
    tells the run which commit it means, so a `develop` that moved in the meantime is
    refused, not released.
 2. **Tag last.** The `X.Y.Z` tag is created by publishing the GitHub release, after every
    build succeeded. There is never a tag to delete or move.
-3. **Versions only go up.** The version must be untagged and above the latest release.
+3. **Versions only go up.** After the first stable tag, the version must be the next patch, minor, or major release.
 4. **One compiler.** The guard resolves Rust `stable` to an exact version once; every
-   Rust job of the run installs that version, and the release notes end with
-   `Built with Rust X.Y.Z`.
+   Rust job of the run installs that version, and the release notes record the compiler version and source commit.
 5. **One build.** The archives, the packages and the container image all hold the same
    two binaries (x86_64 and aarch64), built once in this run.
 6. **Not atomic.** The release publishes to GitHub, crates.io and the container registry.
@@ -44,41 +43,32 @@ the whole release is one workflow, [`release.yml`](.github/workflows/release.yml
 
 Work, including dependency updates, lands on `sandbox`.
 
-1. Finish the `## [X.Y.Z]` section of [CHANGELOG.md](CHANGELOG.md); it becomes the release
-   notes.
-2. As the last commit of the work, bump the version with `just bump` (patch),
-   `just bump-minor` or `just bump-major`. The bump refreshes `Cargo.lock`, runs
-   `just test` locally and commits `Cargo.toml`, `Cargo.lock` and the dashboard's version
-   tag. It refuses to run on `develop` or `main`. Commits must be signed.
-3. Push `sandbox`. When **Test & Build** is green there, fast-forward `develop` to that
-   same commit and push. `CI OK` is attached to the commit, so the run that passed on
-   `sandbox` already satisfies the guard.
-4. Run `just release`. It starts the Release workflow on `develop`, follows it, waits for
-   `develop`'s own Test & Build run, then moves `main` to the released commit.
+1. Commit release notes under `## Unreleased` or `## [Unreleased]` as the first section of the tracked changelog.
+2. Run `just bump`, `just bump-minor`, or `just bump-major` from a clean working branch.
+   The recipe runs `just test`, then prepares the candidate in a temporary worktree.
+   It updates the Cargo version and lockfile, the Grafana dashboard tag and revision,
+   and the changelog heading using the UTC date. With no pending notes it adds a
+   dependency-update entry. A second `just test` qualifies these files before the
+   recipe signs the commit and fast-forwards the original checkout.
+3. Push the candidate to `sandbox`. Once its **CI OK** passes, fast-forward `develop`
+   to the same SHA. Wait for the **CI OK** on that push.
+4. From the tested candidate checkout, run `just release` to follow the release on `develop`. It reuses a successful or
+   active Release run for that SHA, or dispatches one and follows the returned run ID.
+   After success it checks the develop gate again and fast-forwards `main`.
 
 ```sh
 just bump
-git push origin sandbox
-# wait for Test & Build on sandbox
-git push origin sandbox:develop
+candidate=$(git rev-parse HEAD)
+git push origin "$candidate:refs/heads/sandbox"
+# Wait for sandbox CI OK.
+git push origin "$candidate:refs/heads/develop"
+# Wait for develop CI OK.
 just release
 ```
 
-Keep `develop` fast-forward only. If you squash or rebase `sandbox` after its CI passed,
-the commit changes and CI has to run again.
-
-The workflow never pushes `main` itself: a protected `main` refuses every update while a
-`CI OK` check of the commit is pending or failing, which is exactly the state of
-`develop`'s own run right after the push. The recipe waits for it and then pushes from the
-operator's machine. It asks for `CI OK` itself, not for the whole run: coverage is
-reported, not a gate, so a failed coverage job does not keep `main` back.
-
-The guard and the recipe both get that answer from
-[`scripts/ci-ok-status`](scripts/ci-ok-status), which reads the `CI OK` jobs of the
-Test & Build workflow's own runs, every attempt of them, and goes by the one that
-completed last. A failed run that is being re-run therefore still counts as failed until
-the new attempt has finished. A check that only carries the name, published by another
-workflow or integration, does not count.
+The guard and release recipe use the same [CI check](.github/scripts/ci-ok-status.sh).
+A completed retry containing only the optional coverage job can use the preceding
+attempt's gate.
 
 ## What a release publishes
 
@@ -97,14 +87,15 @@ For version `X.Y.Z`:
   that line. The image is pushed before the release as `sha-<commit>` only; the version
   tags are added to that same digest afterwards.
 
-The release notes are the version's section of `CHANGELOG.md`. Without one, they fall
-back to the commit subjects since the previous release.
+The notes step extracts the matching version section of `CHANGELOG.md` and fails if
+the entry is missing, duplicated, or empty. In a checkout without a changelog the
+bump updates the Cargo and dashboard files and the release uses commit subjects.
 
 ## When something fails
 
 Fix the cause and use **Re-run failed jobs** on the run. Every step is safe to repeat:
 finished jobs are not run again, the Rust version stays the one the guard resolved, a
-draft release left by a failed run is replaced, an already published release is kept (and
+draft release owned by the same run can be replaced after its SHA is checked, an already published release is kept (and
 re-checked), a version crates.io already has is not uploaded again but its checksum is
 still compared with the crate this run released, and tagging the image again points the
 tags at the same digest. (Re-running the whole run, or the guard alone, resolves Rust
@@ -118,29 +109,21 @@ again and fails on a version that is already tagged.)
 - **After the tag exists** the release is public, and the crates.io and image-tagging
   jobs can still fail. Transient failures are fixed by re-running. A failure that needs a
   code change is released as the next version; never move the tag.
-- **If `just release` stopped before moving `main`**, move it yourself, but only when
-  both are true: the Release run succeeded for that commit, and `scripts/ci-ok-status
-  nbari/pg_exporter <released-sha>` prints `success`. Then
-  `git push origin <released-sha>:refs/heads/main`.
-- **The guard refuses** when the version is already tagged (you forgot to bump) or below
-  the latest release, when `develop` does not contain `main`, when the run is not on
-  `develop`, when `develop` is no longer at the commit `just release` asked for, or when
-  the `CI OK` job that completed last for the commit did not succeed. The
-  message says which.
-- **`just release` says no single release run appeared.** Look at the Actions page
-  before doing anything else. The recipe only follows a run that carries exactly the
-  title it asked for, on `develop`, for the commit it read; a run it could not match may
-  still exist, and if `develop` had moved, its guard will have refused it.
-- **CI is flaky.** Re-run the failed jobs in Test & Build until `CI OK` is green on the
-  commit. The commit is tested on `sandbox` and again on `develop`; the most recently
-  completed `CI OK` decides, for the guard and for the protected `main` alike.
+- **If the local watcher stopped**, rerun `just release` to follow an active
+  run or promote a successful one. If a failed run already uploaded a draft or
+  published its tag, choose **Re-run failed jobs** on that original run first.
+  Its run ID and source SHA identify the draft. A fresh dispatch cannot take
+  ownership of it.
+- **The guard refuses** an ineligible version, a mismatched SHA or branch, a missing
+  commit from `main` in the candidate’s history, or a develop push whose gate has not passed. Fix the reported
+  condition. Rerun transient CI failures on the same commit.
 - **crates.io refuses the upload.** Trusted Publishing is probably not configured for
   `release.yml` (see [Settings](#settings)); fix it and re-run the failed job.
 - **crates.io already holds this version with other bytes.** Three checks, and what is
   public differs at each. The crate job checks before the image is pushed: nothing is
-  public. The release job checks again before it creates the release: the image is
-  already in the registry as `sha-<commit>`, with its attestation, but there is no tag,
-  no release and no version tag on the image. The publish job compares after the upload:
+  public. The release job checks again after uploading and verifying its draft. A
+  checksum mismatch at that point leaves the draft and the attested
+  `sha-<commit>` image in place before publication. The publish job compares after the upload:
   the GitHub release is public. In every case bump the version; in the last one also
   yank the crate, since a crate version cannot be replaced.
 
@@ -149,8 +132,8 @@ again and fails on a version that is already tagged.)
 ```
 Release workflow (workflow_dispatch on develop)
  guard          develop only, and at the commit `just release` asked for; the version is
-                X.Y.Z, above the latest tag and untagged; main is an ancestor; `CI OK`
-                is green in the Test & Build job that completed last for this commit;
+                the next stable patch, minor, or major; main is an ancestor; `CI OK`
+                is green in Test & Build on the develop push for this commit;
                 Rust `stable` is resolved to an exact version, used by every Rust job
  build          x86_64 and aarch64, each on a native runner: the binary (run once,
                 --version must report the crate's version), the .deb (checked for its
@@ -161,12 +144,10 @@ Release workflow (workflow_dispatch on develop)
  image          after build and crate: a multi-platform image made from the two binaries
                 (the `prebuilt` stage of the Containerfile), run before it is pushed as
                 sha-<commit>, run again from the registry, attested
- release        the exact file set is checked; crates.io is asked once more; SHA256SUMS,
-                a build-provenance attestation,
-                a draft GitHub release, then publish (this creates the tag at the tested
-                commit; it is marked Latest only when it is the highest version), then a
-                check that the tag is right and the published files, downloaded again,
-                equal the built ones
+ release        verify the file set, write SHA256SUMS, attest the files, then upload a
+                draft and verify its asset digests. Recheck the crates.io checksum and
+                the next allowed version. Publish as Latest, verify the tag at the tested
+                SHA, and compare the downloaded release files with the built files
  publish        crates.io (Trusted Publishing, no stored token), then a check that the
                 checksum crates.io reports is that of the released .crate
  image-publish  the version tags are added to the image's digest; `X.Y`, `X` and `latest`
