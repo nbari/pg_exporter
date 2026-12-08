@@ -4,7 +4,7 @@ mod common;
 use anyhow::{Context, Result, ensure};
 use pg_exporter::{
     cli::{commands, dispatch::get_collector_config},
-    collectors::registry::CollectorRegistry,
+    collectors::{BloatCollector, Collector, registry::CollectorRegistry},
 };
 use sqlx::Row as _;
 use std::time::Duration;
@@ -58,6 +58,112 @@ async fn wait_for_dead_tuples(pool: &sqlx::PgPool, vacuumed: bool) -> Result<()>
 }
 
 #[tokio::test]
+async fn bloat_reuses_snapshot_until_refresh_is_due() -> Result<()> {
+    let admin = common::create_test_pool().await?;
+    let closed = common::create_test_pool().await?;
+    closed.close().await;
+    let collector = BloatCollector::new();
+    let registry = prometheus::Registry::new();
+    collector.register_metrics(&registry)?;
+
+    // A failed initial refresh must be retried on the next scrape.
+    ensure!(collector.collect(&closed).await.is_err());
+    collector.collect(&admin).await?;
+    let snapshot = registry.gather();
+    ensure!(!snapshot.is_empty());
+
+    // A closed pool proves even database discovery is skipped on cache hits.
+    tokio::time::pause();
+    for _ in 0..45 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        collector.collect(&closed).await?;
+        ensure!(registry.gather() == snapshot);
+    }
+    tokio::time::advance(Duration::from_secs(450)).await;
+    ensure!(collector.collect(&closed).await.is_err());
+    ensure!(collector.collect(&closed).await.is_err());
+    tokio::time::resume();
+    collector.collect(&admin).await?;
+    collector.collect(&closed).await?;
+    collector.reset_metrics();
+    ensure!(registry.gather().is_empty());
+    ensure!(collector.collect(&closed).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn bloat_refreshes_immediately_after_database_outage() -> Result<()> {
+    let admin = common::create_test_pool().await?;
+    let closed = common::create_test_pool().await?;
+    closed.close().await;
+    let config = get_collector_config(&commands::new().try_get_matches_from([
+        "pg_exporter",
+        "--collector.bloat",
+        "--bloat.refresh-interval",
+        "900",
+    ])?)?;
+    let registry = CollectorRegistry::new(&config);
+    registry.collect_all(&admin).await?;
+    let db = common::IsolatedTestDatabase::new("bloat_recovery").await?;
+    let cached = registry.collect_all(&admin).await?;
+    ensure!(samples(&cached, db.database_name(), "pg_bloat_stats_source")?.is_empty());
+    let outage = registry.collect_all(&closed).await?;
+    ensure!(outage.lines().any(|line| line == "pg_up 0"));
+    let recovered = registry.collect_all(&admin).await?;
+    stats_source_is(&recovered, db.database_name(), "pg_stats")?;
+    db.cleanup().await
+}
+
+#[tokio::test]
+async fn bloat_partial_refresh_retries_failed_database_on_first_due_scrape() -> Result<()> {
+    let admin = common::create_test_pool().await?;
+    let healthy: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&admin)
+        .await?;
+    let db = common::IsolatedTestDatabase::new("bloat_partial").await?;
+    // An incompatible helper makes the estimate query fail in just this database.
+    sqlx::raw_sql(
+        "CREATE SCHEMA pgexporter;
+         CREATE FUNCTION pgexporter.column_stats() RETURNS integer
+         LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 'SELECT 1';
+         REVOKE ALL ON FUNCTION pgexporter.column_stats() FROM PUBLIC",
+    )
+    .execute(db.pool())
+    .await?;
+    let config = get_collector_config(&commands::new().try_get_matches_from([
+        "pg_exporter",
+        "--collector.bloat",
+        "--bloat.refresh-interval",
+        "3600",
+    ])?)?;
+    let registry = CollectorRegistry::new(&config);
+    let partial = registry.collect_all(&admin).await?;
+    ensure!(samples(&partial, &healthy, "pg_bloat_stats_source")?.len() == 1);
+    ensure!(samples(&partial, db.database_name(), "pg_bloat_stats_source")?.is_empty());
+
+    sqlx::query("DROP FUNCTION pgexporter.column_stats()")
+        .execute(db.pool())
+        .await?;
+    // Past the default interval, but still within this collector's configured hour.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(20)).await;
+    tokio::time::resume();
+    let cached = registry.collect_all(&admin).await?;
+    ensure!(samples(&cached, db.database_name(), "pg_bloat_stats_source")?.is_empty());
+    ensure!(
+        samples(&cached, &healthy, "pg_bloat_stats_source")?
+            == samples(&partial, &healthy, "pg_bloat_stats_source")?
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_hours(2)).await;
+    tokio::time::resume();
+    let recovered = registry.collect_all(&admin).await?;
+    stats_source_is(&recovered, db.database_name(), "pg_stats")?;
+    db.cleanup().await
+}
+
+#[tokio::test]
 async fn catalog_estimates_survive_vacuum_and_fall_after_compaction() -> Result<()> {
     let admin = common::create_test_pool().await?;
     let db = common::IsolatedTestDatabase::new("bloat").await?;
@@ -66,6 +172,8 @@ async fn catalog_estimates_survive_vacuum_and_fall_after_compaction() -> Result<
     let config = get_collector_config(&commands::new().try_get_matches_from([
         "pg_exporter",
         "--collector.bloat",
+        "--bloat.refresh-interval",
+        "0",
         "--bloat.top-n",
         "1",
         "--collector.stat",
@@ -87,6 +195,8 @@ async fn catalog_estimates_survive_vacuum_and_fall_after_compaction() -> Result<
     let broad_config = get_collector_config(&commands::new().try_get_matches_from([
         "pg_exporter",
         "--collector.bloat",
+        "--bloat.refresh-interval",
+        "0",
         "--bloat.top-n",
         "10",
     ])?)?;
@@ -231,6 +341,8 @@ async fn skipped_relations_are_counted_once_before_ranking_and_clear_on_recovery
     let config = get_collector_config(&commands::new().try_get_matches_from([
         "pg_exporter",
         "--collector.bloat",
+        "--bloat.refresh-interval",
+        "0",
         "--bloat.top-n",
         "1",
     ])?)?;
@@ -402,9 +514,12 @@ async fn pg_monitor_helper_estimates_bloat_without_exposing_table_data() -> Resu
     )))
     .execute(&admin)
     .await?;
-    let config = get_collector_config(
-        &commands::new().try_get_matches_from(["pg_exporter", "--collector.bloat"])?,
-    )?;
+    let config = get_collector_config(&commands::new().try_get_matches_from([
+        "pg_exporter",
+        "--collector.bloat",
+        "--bloat.refresh-interval",
+        "0",
+    ])?)?;
     let registry = CollectorRegistry::new(&config);
     let table = "relname=\"churn\"";
     let before = registry.collect_all(&admin).await?;

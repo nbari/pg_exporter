@@ -46,7 +46,10 @@ fn build_collector(
             ),
         )),
         "bloat" => Some(CollectorType::BloatCollector(
-            crate::collectors::BloatCollector::with_top_n(config.bloat_top_n),
+            crate::collectors::BloatCollector::with_options(
+                config.bloat_top_n,
+                config.bloat_refresh_interval,
+            ),
         )),
         "sequences" => Some(CollectorType::SequencesCollector(
             SequencesCollector::with_min_ratio(config.sequences.min_ratio),
@@ -418,6 +421,11 @@ impl CollectorRegistry {
             ActivePool::Available(active_pool) => active_pool,
             ActivePool::Unavailable => {
                 warn!("PostgreSQL unavailable; returning pg_up=0 without stale collector metrics");
+                for collector in &self.collectors {
+                    if let CollectorType::BloatCollector(bloat) = collector {
+                        bloat.reset_metrics();
+                    }
+                }
                 return self.encode_outage_metrics();
             }
         };

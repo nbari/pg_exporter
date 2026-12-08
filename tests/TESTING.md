@@ -221,7 +221,12 @@ normal collector registry. The fixture removes rows throughout a heap and a
 B-tree, vacuums them, then compacts the table. It checks the dead-tuple fraction,
 both excess-space estimates, fillfactor, ranking, and series retirement. Other
 fixtures verify column visibility under `pg_monitor`, skip counts before ranking,
-and recovery after statistics or privileges change.
+and recovery after statistics or privileges change. These fixtures use a zero
+refresh interval to observe each change immediately. A separate regression uses
+a closed pool and simulated 10-second scrapes to check cache hits, expiry, reset
+and retry. Registry tests cover immediate refresh after server recovery and a
+partial database failure with a custom interval, including the first scrape after
+a long gap.
 
 The helper fixtures install `scripts/bloat-stats-helper.sql` in disposable
 databases. They check improved heap and index coverage under `pg_monitor`,

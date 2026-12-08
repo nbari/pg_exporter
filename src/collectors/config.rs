@@ -35,6 +35,7 @@ pub struct CollectorConfig {
     pub enabled_collectors: HashSet<String>,
     pub statements: StatementsConfig,
     pub sequences: SequencesConfig,
+    pub bloat_refresh_interval: Duration,
     pub bloat_top_n: i32,
     pub system: SystemConfig,
 }
@@ -49,6 +50,7 @@ impl CollectorConfig {
                 top_n: statements_top_n,
                 query_text_refresh: Some(DEFAULT_STATEMENTS_QUERY_TEXT_REFRESH),
             },
+            bloat_refresh_interval: crate::cli::commands::DEFAULT_BLOAT_REFRESH,
             bloat_top_n: crate::cli::commands::DEFAULT_BLOAT_TOP_N,
             sequences: SequencesConfig {
                 min_ratio: DEFAULT_SEQUENCES_MIN_RATIO,

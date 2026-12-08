@@ -358,7 +358,7 @@ The following collectors are available:
 * `--collector.stat` [stat](src/collectors/stat/mod.rs) - Per-table `pg_stat_user_tables` stats plus block-I/O counters from `pg_statio_user_tables` (heap/index/TOAST cache hits vs disk reads); use the seq-scan vs index-scan signals to [find missing indexes](docs/diagnosing-database-pressure.md#3-missing-indexes) and the [buffer cache hit ratio](docs/diagnosing-database-pressure.md#34-buffer-cache-hit-ratio-io-pressure) to spot I/O pressure.
 * `--collector.stat_io` [stat_io](src/collectors/stat_io/mod.rs) - Cluster-wide I/O from `pg_stat_io` (PostgreSQL 16+), labeled by `backend_type`/`object`/`context`: `evictions` (a direct `shared_buffers`-pressure signal), read/write/extend byte throughput, and read/write/fsync timings (require `track_io_timing`). Reads only the shared pool (no per-database fan-out), so it is safe on connection-constrained clusters such as RDS/Aurora. Byte totals use the native `read_bytes`/`write_bytes`/`extend_bytes` columns on PostgreSQL 18+ and are derived from `op_bytes` on 16/17. See the [memory & I/O pressure diagnostics](docs/diagnosing-database-pressure.md#34-buffer-cache-hit-ratio-io-pressure).
 * `--collector.slru` [slru](src/collectors/slru/mod.rs) - SLRU cache counters from `pg_stat_slru` (PostgreSQL 13+), labeled by `name`: `pg_stat_slru_blks_hit_total` / `_blks_read_total` (subtransaction/multixact/CLOG cache pressure), plus zeroed/written/flushes/truncates. Sustained `subtrans`/`multixact` disk reads are the smoking gun for savepoint/subtransaction storms. Fixed low cardinality; reads only the shared pool.
-* `--collector.bloat` [bloat](src/collectors/bloat/mod.rs) - Catalog estimates of excess heap and B-tree space, ranked independently per database. `--bloat.top-n` (default 25, environment `PG_EXPORTER_BLOAT_TOP_N`) limits each ranking. See [Vacuum and bloat](#vacuum-and-bloat).
+* `--collector.bloat` [bloat](src/collectors/bloat/mod.rs) - Catalog estimates of excess heap and B-tree space, ranked independently per database. `--bloat.top-n` (default 25, environment `PG_EXPORTER_BLOAT_TOP_N`) limits each ranking. `--bloat.refresh-interval` defaults to 900 seconds. See [Vacuum and bloat](#vacuum-and-bloat).
 * `--collector.temp` [temp](src/collectors/temp/README.md) - **Live** temporary-file footprint from `pg_ls_tmpdir()` (PostgreSQL 12+), labeled by `tablespace`: `pg_temp_files_current_bytes`, `pg_temp_files_current_count`, `pg_temp_files_oldest_age_seconds`. `pg_stat_database_temp_bytes` and the `pg_stat_statements` temp counters are *cumulative* and only update when a statement finishes, so a query that is still spilling is invisible to them — these gauges show what is on disk right now and are what catches a runaway sort before it fills the volume. Requires `pg_monitor` (or superuser); degrades to a warn-once no-op without it. Fixed low cardinality; reads only the shared pool. See the [temp-pressure diagnostics](docs/diagnosing-database-pressure.md#9-temporary-file-disk-pressure).
 * `--collector.replication` [replication](src/collectors/replication/mod.rs) - Standby lag, `pg_stat_replication`, and replication-slot state. Also exposes logical-slot spill/stream stats from `pg_stat_replication_slots` (`pg_stat_replication_slots_spill_bytes_total`, `_stream_bytes_total`, `_total_bytes_total`, ...; PostgreSQL 14+) to see when logical decoding spills large transactions to disk.
 * `--collector.index` [index](src/collectors/index/mod.rs) - Per-database index usage from `pg_stat_user_indexes` plus index block-I/O from `pg_statio_user_indexes` (`pg_index_idx_blks_hit_total` / `pg_index_idx_blks_read_total`).
@@ -536,12 +536,30 @@ excess bytes after accounting for fillfactor. The panel shows the current top
 10 of each across the selected databases, with estimated excess bytes and the
 percentage of each relation’s main fork side by side.
 
-On each scrape the collector checks helper availability and runs the catalog
-estimate using the same connection per included database.
+#### Bloat refresh interval
+
+With `--collector.bloat`, the first scrape after exporter startup computes the
+estimates immediately. The default refresh interval is **900 seconds (15 minutes)**.
+With Prometheus scraping every 10 seconds, each intervening scrape returns the
+cached bloat metrics without running bloat SQL. The first scrape at least 900
+seconds after the previous refresh finished runs the query again. If scraping
+stops for an hour, the next scrape refreshes once. Other collectors keep their
+usual cadence.
+
+Set `--bloat.refresh-interval 300` for five minutes, or set
+`PG_EXPORTER_BLOAT_REFRESH_INTERVAL=300`. Use `0` to query on every scrape.
+Version 0.23.0 used the per-scrape behavior. After a repack, allow one refresh
+interval plus the wait for the next scrape for the dashboard to reflect it.
+
+A detected PostgreSQL outage clears the bloat cache. The first scrape after
+recovery recomputes the estimates. If the entire refresh fails, the next scrape
+retries. If only some databases fail, the collector publishes the successful
+databases and omits the failed ones until the next refresh.
+
+The collector checks helper availability in each included database on refresh.
 It evaluates eligible relations before applying `--bloat.top-n`, so reducing
 that limit primarily reduces exported series. On large catalogs, the query
-can write temporary files. For frequent monitoring, you can run a separate
-exporter with only the bloat collector on a longer Prometheus scrape interval.
+can write temporary files.
 Refreshing Grafana reads existing Prometheus samples. To measure query time and
 temporary writes locally, run `just bench-bloat` or `just bench-bloat 3000`.
 

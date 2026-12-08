@@ -13,6 +13,8 @@ use futures::{
 use once_cell::sync::OnceCell;
 use prometheus::{GaugeVec, IntGaugeVec, Opts, Registry};
 use sqlx::{PgConnection, PgPool, Row as _, postgres::PgRow};
+use std::{sync::{Mutex, PoisonError}, time::Duration};
+use tokio::time::Instant;
 use tracing::instrument;
 
 const ESTIMATES: &str = concat!(include_str!("stats.sql"), include_str!("estimates.sql"));
@@ -168,13 +170,17 @@ impl Metrics {
 
 pub(super) struct PgClassCollector {
     top_n: i32,
+    refresh_interval: Duration,
+    last_refresh: Mutex<Option<Instant>>,
     metrics: OnceCell<Metrics>,
 }
 
 impl PgClassCollector {
-    pub(super) fn new(top_n: i32) -> Self {
+    pub(super) fn new(top_n: i32, refresh_interval: Duration) -> Self {
         Self {
             top_n,
+            refresh_interval,
+            last_refresh: Mutex::new(None),
             metrics: OnceCell::new(),
         }
     }
@@ -227,6 +233,11 @@ impl Collector for PgClassCollector {
 
     fn collect_once<'a>(&'a self, pool: &'a PgPool) -> BoxFuture<'a, Result<Collected>> {
         Box::pin(async move {
+            // The registry serializes scrapes. Check before discovery or opening any connections.
+            if self.last_refresh.lock().unwrap_or_else(PoisonError::into_inner)
+                .is_some_and(|last| last.elapsed() < self.refresh_interval) {
+                return Ok(Collected::Fresh);
+            }
             let databases: Vec<String> = sqlx::query_scalar(
                 "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND NOT (datname = ANY($1))"
             ).bind(get_excluded_databases()).fetch_all(pool).await?;
@@ -261,11 +272,13 @@ impl Collector for PgClassCollector {
                     metrics.observe(database, row)?;
                 }
             }
+            *self.last_refresh.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             Ok(Collected::Fresh)
         })
     }
 
     fn reset_metrics(&self) {
+        *self.last_refresh.lock().unwrap_or_else(PoisonError::into_inner) = None;
         if let Some(metrics) = self.metrics.get() {
             metrics.skipped.reset();
             metrics.source.reset();

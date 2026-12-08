@@ -5,7 +5,7 @@ use clap::{
 
 mod collectors;
 mod options;
-pub(crate) use options::DEFAULT_BLOAT_TOP_N;
+pub(crate) use options::{DEFAULT_BLOAT_REFRESH, DEFAULT_BLOAT_TOP_N};
 
 pub mod built_info {
     #![allow(clippy::doc_markdown)]

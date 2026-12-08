@@ -4,6 +4,9 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use crate::collectors::{MAX_DB_QUERY_CONCURRENCY_LIMIT, system::ProcessMemorySource};
 
 pub(crate) const DEFAULT_BLOAT_TOP_N: i32 = 25;
+pub(crate) const DEFAULT_BLOAT_REFRESH: std::time::Duration = std::time::Duration::from_mins(15);
+static BLOAT_REFRESH_TEXT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| DEFAULT_BLOAT_REFRESH.as_secs().to_string());
 static BLOAT_TOP_N_TEXT: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| DEFAULT_BLOAT_TOP_N.to_string());
 
@@ -98,8 +101,19 @@ pub fn add_collector_option_args(cmd: Command) -> Command {
             .value_name("N")
             .help("Maximum heap tables and B-tree indexes each to rank by estimated excess bytes per database"),
     )
+    .arg(bloat_refresh_interval_arg())
     .arg(sequences_min_ratio_arg())
     .arg(system_process_memory_arg())
+}
+
+fn bloat_refresh_interval_arg() -> Arg {
+    Arg::new("bloat.refresh-interval")
+            .long("bloat.refresh-interval")
+            .env("PG_EXPORTER_BLOAT_REFRESH_INTERVAL")
+            .default_value(BLOAT_REFRESH_TEXT.as_str())
+            .value_parser(value_parser!(u64))
+            .value_name("SECONDS")
+            .help("Minimum seconds between bloat estimate refreshes (set to 0 to refresh on every scrape)")
 }
 
 fn system_process_memory_arg() -> Arg {

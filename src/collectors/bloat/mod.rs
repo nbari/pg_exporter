@@ -19,8 +19,12 @@ impl BloatCollector {
 
     #[must_use]
     pub fn with_top_n(top_n: i32) -> Self {
+        Self::with_options(top_n, crate::cli::commands::DEFAULT_BLOAT_REFRESH)
+    }
+
+    pub(crate) fn with_options(top_n: i32, refresh_interval: std::time::Duration) -> Self {
         Self {
-            subs: vec![Arc::new(pg_class::PgClassCollector::new(top_n))],
+            subs: vec![Arc::new(pg_class::PgClassCollector::new(top_n, refresh_interval))],
         }
     }
 }

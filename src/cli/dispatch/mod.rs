@@ -201,6 +201,13 @@ pub fn get_collector_config(matches: &ArgMatches) -> Result<CollectorConfig> {
         })?;
 
     let mut config = CollectorConfig::new(statements_top_n);
+    config.bloat_refresh_interval = Duration::from_secs(
+        *matches
+            .get_one::<u64>("bloat.refresh-interval")
+            .ok_or_else(|| {
+                anyhow!("internal CLI error: missing resolved value for --bloat.refresh-interval")
+            })?,
+    );
     config.bloat_top_n = *matches
         .get_one::<i32>("bloat.top-n")
         .ok_or_else(|| anyhow!("internal CLI error: missing resolved value for --bloat.top-n"))?;
@@ -264,6 +271,36 @@ mod tests {
         assert!(!enabled.contains(&"default".to_string()));
         assert!(!enabled.contains(&"activity".to_string()));
         assert!(!enabled.contains(&"vacuum".to_string()));
+    }
+
+    #[test]
+    fn bloat_refresh_interval_uses_seconds() -> Result<()> {
+        let seconds = |args: &[&str]| -> Result<u64> {
+            let matches = commands::new().try_get_matches_from(args)?;
+            Ok(get_collector_config(&matches)?
+                .bloat_refresh_interval
+                .as_secs())
+        };
+        temp_env::with_var(
+            "PG_EXPORTER_BLOAT_REFRESH_INTERVAL",
+            None::<&str>,
+            || -> Result<()> {
+                assert_eq!(seconds(&["pg_exporter"])?, 900);
+                Ok(())
+            },
+        )?;
+        temp_env::with_var(
+            "PG_EXPORTER_BLOAT_REFRESH_INTERVAL",
+            Some("600"),
+            || -> Result<()> {
+                assert_eq!(seconds(&["pg_exporter"])?, 600);
+                assert_eq!(
+                    seconds(&["pg_exporter", "--bloat.refresh-interval", "0"])?,
+                    0
+                );
+                Ok(())
+            },
+        )
     }
 
     #[test]
