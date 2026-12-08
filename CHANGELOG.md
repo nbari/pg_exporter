@@ -5,15 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
-
-### Added
-
-- Add an optional per-database bloat statistics helper for `pg_monitor`. It
-  supplies column widths and null fractions without granting table read access
-  and omits privileged statistics for RLS-enabled tables and their descendants.
-  Export the selected source in `pg_bloat_stats_source`.
-
 ## [0.23.0] - 2026-12-07
 
 ### Added
@@ -25,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and shows the corresponding percentage for each relation.
   A companion gauge and panel count skipped candidates by database and reason.
   [#50](https://github.com/nbari/pg_exporter/issues/50)
+
+- Add an optional per-database bloat statistics helper for `pg_monitor`. It
+  supplies column widths and null fractions without granting table read access
+  and omits privileged statistics for RLS-enabled tables and their descendants.
+  Export the selected source in `pg_bloat_stats_source`.
 
 ### Changed
 
