@@ -414,6 +414,15 @@ classic culprits are long-running/idle-in-transaction backends, orphaned prepare
 `blockers` sub-collector surfaces all three plus the single worst offender's identity, so
 you know exactly what to terminate or drop.
 
+For rewrite candidates, compare estimated excess bytes in **Repack Candidates**
+with vacuum pressure in the dead-tuple panels. If heap estimates are sparse,
+check **Relations Skipped by Bloat Estimation** and
+`pg_bloat_stats_source{source="pg_stats"}`. With only `pg_monitor`, a database
+using `pg_stats` typically lacks visible widths and null fractions for
+application tables. An administrator can install the optional helper for that
+database while keeping application tables private. See the
+[bloat helper setup](../README.md#bloat-estimates-with-a-pg_monitor-only-role).
+
 ```promql
 # Oldest xmin age (in transaction IDs) per holder type — compare to autovacuum_freeze_max_age
 pg_xmin_horizon_age_xids{job="$job", instance="$instance"}

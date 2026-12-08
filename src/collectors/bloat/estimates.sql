@@ -1,6 +1,6 @@
 -- Estimate only the main fork, using block and row counts recorded by VACUUM
--- and ANALYZE. Read pg_stats through its normal column-visibility checks.
-WITH heaps AS (
+-- and ANALYZE. The preceding CTE supplies statistics visible to this collector.
+, heaps AS (
     SELECT c.oid, n.nspname AS schemaname, c.relname, c.relpages, c.reltuples,
            c.reloptions
     FROM pg_catalog.pg_class c
@@ -50,8 +50,8 @@ WITH heaps AS (
                                                      OR s.avg_width IS NOT NULL) THEN 'missing_stats'
            END AS reason
     FROM columns c
-    LEFT JOIN pg_catalog.pg_stats s ON s.schemaname = c.schemaname
-         AND s.tablename = c.relname AND s.attname = c.attname AND NOT s.inherited
+    LEFT JOIN column_stats s ON s.schemaname = c.schemaname
+         AND s.tablename = c.relname AND s.attname = c.attname
     WHERE c.relpages > 0 OR c.reltuples < 0
     GROUP BY c.schemaname, c.relname, c.indexrelname, c.relpages, c.reltuples, c.reloptions
 ), layout AS (

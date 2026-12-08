@@ -536,7 +536,8 @@ excess bytes after accounting for fillfactor. The panel shows the current top
 10 of each across the selected databases, with estimated excess bytes and the
 percentage of each relation’s main fork side by side.
 
-The collector runs one catalog query per included database on each scrape.
+On each scrape the collector checks helper availability and runs the catalog
+estimate using the same connection per included database.
 It evaluates eligible relations before applying `--bloat.top-n`, so reducing
 that limit primarily reduces exported series. On large catalogs, the query
 can write temporary files. For frequent monitoring, you can run a separate
@@ -549,6 +550,7 @@ temporary writes locally, run `just bench-bloat` or `just bench-bloat 3000`.
 | `pg_table_bloat_bytes`, `pg_table_bloat_ratio` | Heap main fork, by database, schema and table. TOAST storage and indexes are excluded. |
 | `pg_index_bloat_bytes`, `pg_index_bloat_ratio` | B-tree main fork, with an additional `indexrelname` label. |
 | `pg_bloat_relations_skipped` | Number of candidates omitted before ranking, by database, `kind` (heap or index) and `reason`. |
+| `pg_bloat_stats_source{datname,source}` | One series with value `1` per successfully scraped database. `source` is `helper` or `pg_stats`. |
 
 The **Relations Skipped by Bloat Estimation** panel shows four series per
 successfully scraped database, including zeros. `missing_stats` means the
@@ -567,20 +569,66 @@ B-tree deduplication can affect accuracy. Expression and partial indexes,
 temporary relations, and relations with insufficient statistics are omitted.
 A heap with a dropped column is also omitted because older rows can still hold
 its data. Eligible indexes on that table are estimated independently.
-Fixed-width columns with a validated non-null guarantee can be modeled from their definitions. Other
-columns need statistics visible to the exporter role in `pg_stats`. PostgreSQL
-limits that view to columns the role can read. With only the recommended
-`pg_monitor` grant, tables containing nullable or variable-width columns
-usually have no heap estimate. Their fixed-width, non-null indexes can still
-appear. To include a specific table, grant the exporter role `SELECT` on the
-columns whose widths or null fractions it needs, if access to those application
-values is appropriate. Row-level security can further limit statistics visibility.
 
 Confirm persistent excess and consider whether future writes will reuse the
 space before scheduling a rewrite. Options for heap compaction include
 `pg_repack`, PostgreSQL 19's `REPACK (CONCURRENTLY)`, and `VACUUM FULL` during a
 maintenance window. An isolated bloated index can be rebuilt separately.
 [PostgreSQL space recovery](https://www.postgresql.org/docs/current/routine-vacuuming.html#VACUUM-FOR-SPACE-RECOVERY) · [REPACK](https://www.postgresql.org/docs/19/sql-repack.html)
+
+#### Heap coverage and privileges
+
+With only `pg_monitor` and no helper, expect mostly fixed-width, non-null
+index estimates. Heaps with nullable or variable-width columns usually lack
+visible statistics and are skipped. Fixed-width columns can use catalog
+definitions when their non-null constraint has been validated. Watch
+`pg_bloat_relations_skipped{kind="heap",reason="missing_stats"}`.
+[PostgreSQL `pg_stats` visibility](https://www.postgresql.org/docs/current/view-pg-stats.html)
+
+| Setup | Coverage and trade-off |
+| --- | --- |
+| `pg_monitor` | Limited heap coverage. This grant gives no application table read access. |
+| `pg_monitor` with the [bloat helper](#bloat-estimates-with-a-pg_monitor-only-role) | Wider coverage for analyzed relations outside RLS. Exposes widths and null fractions while keeping application data private. |
+| `pg_monitor` plus `pg_read_all_data` (PostgreSQL 14+) | Makes statistics visible for eligible, analyzed tables where RLS is inactive for that role. Grants broad application data read access. |
+| `pg_monitor` plus per-table `SELECT` | Improves coverage for selected tables where RLS is inactive for that role. Grants read access to those tables. |
+| Superuser | Broadest visibility and unrestricted server privileges, including the ability to run commands on the database host. Unsuitable for a network-facing exporter. |
+
+A parent’s RLS policy applies through the parent. Direct reads of a partition
+use that partition’s own policies. Keep `pg_monitor` and use bloat estimates to triage rewrite candidates. Alert on
+`pg_vacuum_database_freeze_age_pct_of_max` and `pg_xmin_horizon_age_xids` for
+vacuum health. If the `pgstattuple` extension is available, run
+`pgstattuple_approx` on a specific heap before a rewrite.
+For bloat alerts, combine sustained bytes and ratio thresholds. A small table
+can have a high excess-space percentage with few bytes to recover.
+[PostgreSQL predefined roles](https://www.postgresql.org/docs/14/predefined-roles.html) · [`pgstattuple_approx`](https://www.postgresql.org/docs/current/pgstattuple.html)
+
+#### Bloat estimates with a `pg_monitor`-only role
+
+Install the optional helper in each monitored database using PostgreSQL and
+`psql` 14 or newer and a role with PostgreSQL superuser privileges. Some managed
+services withhold superuser access. Run the script from this repository.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -d "$ADMIN_DSN" -f scripts/bloat-stats-helper.sql
+```
+
+The script creates the dedicated `pgexporter` schema and grants `pg_monitor`
+schema usage and execution of `pgexporter.column_stats()`. It requires an unused
+schema name. The function runs as its superuser owner with a fixed search path
+and returns schema, relation, and column names plus average widths and null
+fractions. It exposes no application values, frequency lists, or histograms,
+and grants no table read access. It omits statistics for all relations with
+row-level security enabled and for their descendants. The collector still uses
+any statistics the exporter could already read in `pg_stats` and can use
+fixed-width, non-null definitions without statistics.
+[PostgreSQL guidance for SECURITY DEFINER functions](https://www.postgresql.org/docs/current/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY)
+
+The collector falls back to `pg_stats` independently in any database where the
+helper is absent or the exporter lacks schema usage or execute permission.
+`pg_bloat_stats_source` reports `helper` when the collector uses the helper to
+supplement its estimates. To remove it, drop `pgexporter.column_stats()` and
+then the empty `pgexporter` schema. Analyzing tables still determines the
+freshness of estimates.
 
 ### Enabled by default
 

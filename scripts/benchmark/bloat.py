@@ -27,7 +27,8 @@ def main():
     env.setdefault("PGPASSWORD", "postgres")
     db = f"bloat_bench_{uuid.uuid4().hex}"
     root = Path(__file__).resolve().parents[2]
-    estimates = (root / "src/collectors/bloat/estimates.sql").read_text()
+    sql_dir = root / "src/collectors/bloat"
+    estimates = (sql_dir / "stats.sql").read_text() + (sql_dir / "estimates.sql").read_text()
 
     def run(tool, *args, **kwargs):
         return subprocess.run([tool, *connection, *args], env=env, check=True, text=True, **kwargs)

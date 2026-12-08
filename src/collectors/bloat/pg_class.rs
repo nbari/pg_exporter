@@ -1,8 +1,8 @@
 use crate::collectors::{
     Collected, Collector, all_databases_failed,
     util::{
-        acquire_db_query_permit, finish_db_query, get_default_database, get_excluded_databases,
-        open_db_connection,
+        INSUFFICIENT_PRIVILEGE, UNDEFINED_FUNCTION, acquire_db_query_permit, finish_db_query,
+        get_default_database, get_excluded_databases, open_db_connection,
     },
 };
 use anyhow::{Result, bail};
@@ -12,10 +12,18 @@ use futures::{
 };
 use once_cell::sync::OnceCell;
 use prometheus::{GaugeVec, IntGaugeVec, Opts, Registry};
-use sqlx::{PgPool, Row as _, postgres::PgRow};
+use sqlx::{PgConnection, PgPool, Row as _, postgres::PgRow};
 use tracing::instrument;
 
-const ESTIMATES: &str = include_str!("estimates.sql");
+const ESTIMATES: &str = concat!(include_str!("stats.sql"), include_str!("estimates.sql"));
+const HELPER_ESTIMATES: &str = concat!(include_str!("helper_stats.sql"), include_str!("estimates.sql"));
+const HAS_HELPER: &str = include_str!("has_helper.sql");
+const INVALID_SCHEMA_NAME: &str = "3F000";
+
+struct DatabaseSamples {
+    source: &'static str,
+    rows: Vec<Sample>,
+}
 
 enum Sample {
     Estimate {
@@ -54,6 +62,7 @@ impl sqlx::FromRow<'_, PgRow> for Sample {
 
 struct Metrics {
     skipped: IntGaugeVec,
+    source: IntGaugeVec,
     table_bytes: GaugeVec,
     table_ratio: GaugeVec,
     index_bytes: GaugeVec,
@@ -71,6 +80,10 @@ impl Metrics {
                     "Relations omitted from catalog bloat estimates before ranking, by reason",
                 ),
                 &["datname", "kind", "reason"],
+            )?,
+            source: IntGaugeVec::new(
+                Opts::new("pg_bloat_stats_source", "Column statistics source used by the latest bloat estimate"),
+                &["datname", "source"],
             )?,
             table_bytes: GaugeVec::new(
                 Opts::new(
@@ -166,17 +179,33 @@ impl PgClassCollector {
         }
     }
 
+    async fn query_estimates(&self, conn: &mut PgConnection) -> Result<DatabaseSamples> {
+        if sqlx::query_scalar(HAS_HELPER).fetch_one(&mut *conn).await? {
+            match sqlx::query_as(HELPER_ESTIMATES).bind(self.top_n).fetch_all(&mut *conn).await {
+                Ok(rows) => return Ok(DatabaseSamples { source: "helper", rows }),
+                // A DBA can revoke or remove the helper after the privilege check.
+                Err(error) if matches!(error.as_database_error().and_then(sqlx::error::DatabaseError::code).as_deref(),
+                    Some(UNDEFINED_FUNCTION | INSUFFICIENT_PRIVILEGE | INVALID_SCHEMA_NAME)) => {
+                    tracing::debug!(%error, "bloat statistics helper became unavailable");
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let rows = sqlx::query_as(ESTIMATES).bind(self.top_n).fetch_all(conn).await?;
+        Ok(DatabaseSamples { source: "pg_stats", rows })
+    }
+
     #[instrument(name="db.query", skip(self, pool), fields(db.system="postgresql", db.sql.table="pg_class"))]
-    async fn estimates(&self, pool: &PgPool, datname: &str) -> Result<Option<Vec<Sample>>> {
-        let query = sqlx::query_as(ESTIMATES).bind(self.top_n);
+    async fn estimates(&self, pool: &PgPool, datname: &str) -> Result<Option<DatabaseSamples>> {
         if get_default_database() == Some(datname) {
-            return Ok(Some(query.fetch_all(pool).await?));
+            let mut conn = pool.acquire().await?;
+            return self.query_estimates(&mut conn).await.map(Some);
         }
         let permit = acquire_db_query_permit().await?;
         let Some(mut conn) = open_db_connection(datname, &permit).await? else {
             return Ok(None);
         };
-        let result = query.fetch_all(&mut conn).await.map_err(Into::into);
+        let result = self.query_estimates(&mut conn).await;
         finish_db_query(conn, &permit, datname, result).await.map(Some)
     }
 }
@@ -189,6 +218,7 @@ impl Collector for PgClassCollector {
     fn register_metrics(&self, registry: &Registry) -> Result<()> {
         let metrics = self.metrics.get_or_try_init(Metrics::new)?;
         registry.register(Box::new(metrics.skipped.clone()))?;
+        registry.register(Box::new(metrics.source.clone()))?;
         for gauge in metrics.gauges() {
             registry.register(Box::new(gauge.clone()))?;
         }
@@ -225,8 +255,9 @@ impl Collector for PgClassCollector {
                 );
             }
             self.reset_metrics();
-            for (database, rows) in samples {
-                for row in &rows {
+            for (database, sample) in samples {
+                metrics.source.get_metric_with_label_values(&[database, sample.source])?.set(1);
+                for row in &sample.rows {
                     metrics.observe(database, row)?;
                 }
             }
@@ -237,6 +268,7 @@ impl Collector for PgClassCollector {
     fn reset_metrics(&self) {
         if let Some(metrics) = self.metrics.get() {
             metrics.skipped.reset();
+            metrics.source.reset();
             for gauge in metrics.gauges() {
                 gauge.reset();
             }

@@ -178,6 +178,7 @@ async fn monitoring_role_estimates_only_relations_with_known_widths() -> Result<
     let query = || {
         sqlx::query(concat!(
             "SELECT * FROM (",
+            include_str!("../src/collectors/bloat/stats.sql"),
             include_str!("../src/collectors/bloat/estimates.sql"),
             ") estimates WHERE reason IS NULL"
         ))
@@ -186,6 +187,7 @@ async fn monitoring_role_estimates_only_relations_with_known_widths() -> Result<
     let missing_heaps = || {
         sqlx::query_scalar::<_, i64>(concat!(
             "SELECT skipped_count FROM (",
+            include_str!("../src/collectors/bloat/stats.sql"),
             include_str!("../src/collectors/bloat/estimates.sql"),
             ") estimates WHERE kind='heap' AND reason='missing_stats'"
         ))
@@ -330,6 +332,7 @@ async fn unvalidated_not_null_still_requires_visible_null_statistics() -> Result
     let counts = || {
         sqlx::query_as::<_, (String, i64)>(concat!(
             "SELECT kind, skipped_count FROM (",
+            include_str!("../src/collectors/bloat/stats.sql"),
             include_str!("../src/collectors/bloat/estimates.sql"),
             ") estimates WHERE reason='missing_stats' ORDER BY kind"
         ))
@@ -345,6 +348,259 @@ async fn unvalidated_not_null_still_requires_visible_null_statistics() -> Result
         sqlx::query(sql).execute(&mut *tx).await?;
     }
     ensure!(counts().fetch_all(&mut *tx).await? == [("heap".into(), 0), ("index".into(), 0)]);
+    tx.rollback().await?;
+    db.cleanup().await
+}
+
+fn stats_source_is(payload: &str, database: &str, source: &str) -> Result<()> {
+    ensure!(
+        only_value(
+            payload,
+            database,
+            "pg_bloat_stats_source",
+            &format!("source=\"{source}\"")
+        )? > 0.5
+    );
+    Ok(())
+}
+
+fn missing_heaps(payload: &str, database: &str) -> Result<f64> {
+    samples(payload, database, "pg_bloat_relations_skipped")?
+        .into_iter()
+        .find_map(|(labels, value)| {
+            labels
+                .contains("kind=\"heap\",reason=\"missing_stats\"")
+                .then_some(value)
+        })
+        .context("missing heap skip count")
+}
+
+#[tokio::test]
+async fn pg_monitor_helper_estimates_bloat_without_exposing_table_data() -> Result<()> {
+    let admin = common::create_test_pool().await?;
+    let db = common::IsolatedTestDatabase::new("bloat_helper").await?;
+    let database = db.database_name();
+    let mut writer = db.pool().acquire().await?;
+    for sql in [
+        "CREATE TABLE churn(id int PRIMARY KEY, payload text, note varchar) WITH (autovacuum_enabled=false)",
+        "INSERT INTO churn SELECT i, repeat(md5(i::text), 3), CASE WHEN i % 7 <> 0 THEN i::text END FROM generate_series(1, 30000) i",
+        "CREATE INDEX churn_note_idx ON churn(note)",
+        "DELETE FROM churn WHERE id % 3 <> 0",
+        "VACUUM (ANALYZE, INDEX_CLEANUP ON) churn",
+        "CREATE TABLE private_rows(payload text) WITH (autovacuum_enabled=false)",
+        "INSERT INTO private_rows VALUES ('private')",
+        "ALTER TABLE private_rows ENABLE ROW LEVEL SECURITY",
+        "ANALYZE private_rows",
+    ] {
+        sqlx::query(sql).execute(&mut *writer).await?;
+    }
+    // Newly opened scrape connections have the effective privileges of pg_monitor.
+    // Keep the already-open writer session for installation and maintenance.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ALTER DATABASE \"{}\" SET role TO 'pg_monitor'",
+        database.replace('"', "\"\"")
+    )))
+    .execute(&admin)
+    .await?;
+    let config = get_collector_config(
+        &commands::new().try_get_matches_from(["pg_exporter", "--collector.bloat"])?,
+    )?;
+    let registry = CollectorRegistry::new(&config);
+    let table = "relname=\"churn\"";
+    let before = registry.collect_all(&admin).await?;
+    ensure!(samples(&before, database, "pg_table_bloat_bytes")?.is_empty());
+    ensure!(missing_heaps(&before, database)? > 1.5);
+    stats_source_is(&before, database, "pg_stats")?;
+
+    sqlx::raw_sql(include_str!("../scripts/bloat-stats-helper.sql"))
+        .execute(&mut *writer)
+        .await?;
+    let with_helper = registry.collect_all(&admin).await?;
+    let bloat = only_value(&with_helper, database, "pg_table_bloat_bytes", table)?;
+    let ratio = only_value(&with_helper, database, "pg_table_bloat_ratio", table)?;
+    ensure!(bloat > 0.0 && ratio > 0.0 && ratio <= 1.0);
+    ensure!(
+        samples(&with_helper, database, "pg_index_bloat_bytes")?
+            .iter()
+            .any(
+                |(labels, bytes)| labels.contains("indexrelname=\"churn_note_idx\"")
+                    && *bytes > 0.0
+            )
+    );
+    ensure!(missing_heaps(&with_helper, database)? < missing_heaps(&before, database)?);
+    ensure!(
+        missing_heaps(&with_helper, database)? > 0.5,
+        "RLS table must still be skipped"
+    );
+    stats_source_is(&with_helper, database, "helper")?;
+
+    sqlx::query("VACUUM (FULL, ANALYZE) churn")
+        .execute(&mut *writer)
+        .await?;
+    let compact = registry.collect_all(&admin).await?;
+    ensure!(only_value(&compact, database, "pg_table_bloat_bytes", table)? < bloat);
+
+    sqlx::query("REVOKE EXECUTE ON FUNCTION pgexporter.column_stats() FROM pg_monitor")
+        .execute(&mut *writer)
+        .await?;
+    let revoked = registry.collect_all(&admin).await?;
+    ensure!(samples(&revoked, database, "pg_table_bloat_bytes")?.is_empty());
+    stats_source_is(&revoked, database, "pg_stats")?;
+    sqlx::raw_sql(
+        "GRANT EXECUTE ON FUNCTION pgexporter.column_stats() TO pg_monitor;
+         REVOKE USAGE ON SCHEMA pgexporter FROM pg_monitor",
+    )
+    .execute(&mut *writer)
+    .await?;
+    let no_usage = registry.collect_all(&admin).await?;
+    stats_source_is(&no_usage, database, "pg_stats")?;
+    drop(writer);
+    db.cleanup().await
+}
+
+#[tokio::test]
+async fn bloat_helper_only_exposes_approved_catalog_statistics() -> Result<()> {
+    let db = common::IsolatedTestDatabase::new("bloat_helper_acl").await?;
+    // The real script starts and commits its own transaction.
+    sqlx::raw_sql(include_str!("../scripts/bloat-stats-helper.sql"))
+        .execute(db.pool())
+        .await?;
+    let mut tx = db.pool().begin().await?;
+
+    for sql in [
+        "CREATE TABLE private_data(secret text)",
+        "INSERT INTO private_data VALUES ('unreadable')",
+        "ANALYZE private_data",
+        "CREATE TABLE private_rls(secret text)",
+        "INSERT INTO private_rls VALUES ('hidden by rls')",
+        "ALTER TABLE private_rls ENABLE ROW LEVEL SECURITY",
+        "ANALYZE private_rls",
+        "CREATE TABLE protected_parent (id int, secret text) PARTITION BY RANGE (id)",
+        "CREATE TABLE protected_child PARTITION OF protected_parent FOR VALUES FROM (0) TO (10)",
+        "INSERT INTO protected_parent VALUES (1, 'hidden through parent')",
+        "ALTER TABLE protected_parent ENABLE ROW LEVEL SECURITY",
+        "ANALYZE protected_child",
+        "SET LOCAL ROLE pg_monitor",
+        "CREATE TEMP TABLE pg_statistic (stawidth int)",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await?;
+    }
+    let safe: bool = sqlx::query_scalar(
+        "SELECT p.prosecdef AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig)
+           AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(p.proacl) WHERE grantee = 0)
+         FROM pg_catalog.pg_proc p WHERE p.oid = 'pgexporter.column_stats()'::regprocedure",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    ensure!(safe, "helper must pin search_path and revoke PUBLIC");
+    let stats =
+        sqlx::query("SELECT * FROM pgexporter.column_stats() WHERE tablename = 'private_data'")
+            .fetch_one(&mut *tx)
+            .await?;
+    let columns: Vec<_> = stats.columns().iter().map(sqlx::Column::name).collect();
+    ensure!(
+        columns
+            == [
+                "schemaname",
+                "tablename",
+                "attname",
+                "avg_width",
+                "null_frac"
+            ]
+    );
+    let rls_visible: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pgexporter.column_stats() WHERE tablename IN ('private_rls', 'protected_child'))",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    ensure!(!rls_visible);
+
+    let privileged_estimates = sqlx::query_scalar::<_, i64>(concat!(
+        "SELECT count(*) FROM (",
+        include_str!("../src/collectors/bloat/helper_stats.sql"),
+        include_str!("../src/collectors/bloat/estimates.sql"),
+        ") estimates WHERE relname IN ('private_rls', 'protected_child') AND indexrelname IS NULL"
+    ));
+    sqlx::query("RESET ROLE").execute(&mut *tx).await?;
+    ensure!(
+        privileged_estimates
+            .bind(25_i32)
+            .fetch_one(&mut *tx)
+            .await?
+            == 2
+    );
+    sqlx::query("SET LOCAL ROLE pg_monitor")
+        .execute(&mut *tx)
+        .await?;
+    let denial = sqlx::query("SELECT secret FROM private_data")
+        .fetch_one(&mut *tx)
+        .await;
+    ensure!(
+        denial
+            .err()
+            .and_then(|e| e
+                .as_database_error()?
+                .code()
+                .map(std::borrow::Cow::into_owned))
+            .as_deref()
+            == Some("42501")
+    );
+    tx.rollback().await?;
+    db.cleanup().await
+}
+
+#[tokio::test]
+async fn pg_read_all_data_exposes_statistics_for_non_rls_tables() -> Result<()> {
+    let db = common::IsolatedTestDatabase::new("bloat_read_all").await?;
+    let mut tx = db.pool().begin().await?;
+    // The fixture name is unique to this test. The role and its grants roll
+    // back with the transaction.
+    let role = format!("\"{}\"", db.database_name().replace('"', "\"\""));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {role}; GRANT pg_monitor TO {role};"
+    )))
+    .execute(&mut *tx)
+    .await?;
+    for sql in [
+        "CREATE SCHEMA app",
+        "CREATE TABLE app.visible(payload text)",
+        "CREATE TABLE app.protected(payload text)",
+        "INSERT INTO app.visible VALUES ('example')",
+        "INSERT INTO app.protected VALUES ('hidden')",
+        "ALTER TABLE app.protected ENABLE ROW LEVEL SECURITY",
+        "ANALYZE app.visible",
+        "ANALYZE app.protected",
+        "CREATE TABLE app.parent (id int, payload text) PARTITION BY RANGE(id)",
+        "CREATE TABLE app.child PARTITION OF app.parent FOR VALUES FROM (0) TO (10)",
+        "INSERT INTO app.parent VALUES (1, 'partition')",
+        "ALTER TABLE app.parent ENABLE ROW LEVEL SECURITY",
+        "ANALYZE app.child",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await?;
+    }
+    let names = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT tablename FROM pg_catalog.pg_stats WHERE schemaname = 'app' ORDER BY tablename",
+        )
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
+        .execute(&mut *tx)
+        .await?;
+    ensure!(names().fetch_all(&mut *tx).await?.is_empty());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "RESET ROLE; GRANT pg_read_all_data TO {role}; SET LOCAL ROLE {role};"
+    )))
+    .execute(&mut *tx)
+    .await?;
+    ensure!(names().fetch_all(&mut *tx).await? == ["child", "visible"]);
+
+    let allowed: i64 = sqlx::query_scalar("SELECT count(*) FROM app.visible")
+        .fetch_one(&mut *tx)
+        .await?;
+    let hidden: i64 = sqlx::query_scalar("SELECT count(*) FROM app.protected")
+        .fetch_one(&mut *tx)
+        .await?;
+    ensure!(allowed == 1 && hidden == 0);
     tx.rollback().await?;
     db.cleanup().await
 }

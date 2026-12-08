@@ -223,6 +223,14 @@ both excess-space estimates, fillfactor, ranking, and series retirement. Other
 fixtures verify column visibility under `pg_monitor`, skip counts before ranking,
 and recovery after statistics or privileges change.
 
+The helper fixtures install `scripts/bloat-stats-helper.sql` in disposable
+databases. They check improved heap and index coverage under `pg_monitor`,
+compaction, fallback when the helper is missing or execution is revoked,
+row-level security exclusions including inherited relations, and the function's
+privileges and result shape.
+A separate test verifies that `pg_read_all_data` exposes `pg_stats` for analyzed
+non-RLS tables and leaves RLS-protected statistics hidden.
+
 Run `just validate-all` for both Rust feature configurations and dashboard
 validation. To measure the catalog query separately, run `just bench-bloat`
 (300 heaps) or `just bench-bloat 3000`. With PostgreSQL running locally, the
