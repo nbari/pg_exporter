@@ -718,7 +718,8 @@ pg_bloat_helper_version
 ```
 
 A helper that returns more columns than a release reads is still used, so the
-helper can be upgraded before the exporter.
+helper can be upgraded before the exporter. The columns have to be declared the
+way the script declares them, as `RETURNS TABLE` or `OUT` columns.
 
 ### Enabled by default
 

@@ -149,7 +149,7 @@ impl PgSequencesCollector {
             used_ratio: GaugeVec::new(
                 Opts::new(
                     "pg_sequence_used_ratio",
-                    "Share of the values the sequence can hand out that are gone (1 = none is left), by schema, sequence, and database; cycle says whether it wraps instead of failing",
+                    "Share of the values the sequence can hand out that are gone, by schema, sequence, and database; cycle says whether it wraps instead of failing",
                 ),
                 &SEQUENCE_LABELS,
             )
