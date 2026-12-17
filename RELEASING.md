@@ -52,8 +52,9 @@ Work, including dependency updates, lands on `sandbox`.
    recipe signs the commit and fast-forwards the original checkout.
 3. Push the candidate to `sandbox`. Once its **CI OK** passes, fast-forward `develop`
    to the same SHA. Wait for the **CI OK** on that push.
-4. From the tested candidate checkout, run `just release` to follow the release on `develop`. It reuses a successful or
-   active Release run for that SHA, or dispatches one and follows the returned run ID.
+4. From the tested candidate checkout, run `just release` to follow the release on `develop`. It reuses a successful
+   run for that SHA, follows an active one, or retries the failed jobs of an existing run once. It dispatches a new
+   run and follows the returned run ID only when there is no applicable run or version tag.
    After success it checks the develop gate again and fast-forwards `main`.
 
 ```sh
@@ -69,6 +70,9 @@ just release
 The guard and release recipe use the same [CI check](.github/scripts/ci-ok-status.sh).
 A completed retry containing only the optional coverage job can use the preceding
 attempt's gate.
+
+[The recovery tests](scripts/test-release-develop.sh), run by `just test`, cover how the
+recipe reuses, follows, retries, or dispatches a Release run.
 
 ## What a release publishes
 
@@ -93,7 +97,8 @@ bump updates the Cargo and dashboard files and the release uses commit subjects.
 
 ## When something fails
 
-Fix the cause and use **Re-run failed jobs** on the run. Every step is safe to repeat:
+Fix the cause and run `just release` again: it re-runs the failed jobs of the original run once
+and waits for that new attempt. Every step is safe to repeat:
 finished jobs are not run again, the Rust version stays the one the guard resolved, a
 draft release owned by the same run can be replaced after its SHA is checked, an already published release is kept (and
 re-checked), a version crates.io already has is not uploaded again but its checksum is
@@ -101,24 +106,26 @@ still compared with the crate this run released, and tagging the image again poi
 tags at the same digest. (Re-running the whole run, or the guard alone, resolves Rust
 again and fails on a version that is already tagged.)
 
-- **Before the tag exists** nothing is released. Re-run, or fix the code on `sandbox`,
-  advance `develop` and run `just release` again. The image is pushed as `sha-<commit>`
+- **Before the tag exists** nothing is released. Run `just release` again, or fix the code on `sandbox`,
+  advance `develop` and release that commit. The image is pushed as `sha-<commit>`
   only after both binaries and the crate were built and the image itself was run, so
   what can be left in the registry by a later failure is a tested image that no version
   tag points at.
 - **After the tag exists** the release is public, and the crates.io and image-tagging
-  jobs can still fail. Transient failures are fixed by re-running. A failure that needs a
+  jobs can still fail. Transient failures are fixed by running `just release` again. A failure that needs a
   code change is released as the next version; never move the tag.
 - **If the local watcher stopped**, rerun `just release` to follow an active
   run or promote a successful one. If a failed run already uploaded a draft or
-  published its tag, choose **Re-run failed jobs** on that original run first.
-  Its run ID and source SHA identify the draft. A fresh dispatch cannot take
-  ownership of it.
+  published its tag, `just release` retries the failed jobs of that original run:
+  its run ID and source SHA identify the draft, and a fresh dispatch cannot take
+  ownership of it. For a published version the recipe uses the run recorded in the
+  release notes; if it cannot match that run to the same commit, it dispatches
+  nothing and points to the run to check on GitHub.
 - **The guard refuses** an ineligible version, a mismatched SHA or branch, a missing
   commit from `main` in the candidate’s history, or a develop push whose gate has not passed. Fix the reported
   condition. Rerun transient CI failures on the same commit.
 - **crates.io refuses the upload.** Trusted Publishing is probably not configured for
-  `release.yml` (see [Settings](#settings)); fix it and re-run the failed job.
+  `release.yml` (see [Settings](#settings)); fix it and run `just release` again.
 - **crates.io already holds this version with other bytes.** Three checks, and what is
   public differs at each. The crate job checks before the image is pushed: nothing is
   public. The release job checks again after uploading and verifying its draft. A

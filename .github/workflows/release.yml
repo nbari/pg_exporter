@@ -6,12 +6,12 @@ name: Release
 # publishes the GitHub release (which creates the tag), the crate and the container
 # image. `main` is moved by `just release` once this run has succeeded and develop's own
 # Test & Build has finished (a still-pending `CI OK` blocks protected-branch updates,
-# even for the workflow's token). A failed job is fixed by "Re-run failed jobs"; nothing
-# is released before every build job has succeeded. See RELEASING.md.
+# even for the workflow's token). Running `just release` again re-runs the failed jobs of
+# this run; nothing is released before every build job has succeeded. See RELEASING.md.
 on:
   workflow_dispatch:
     inputs:
-      sha:
+      expected_sha:
         description: >-
           The commit the operator means to release. `just release` passes develop's tip
           as it saw it; the guard refuses to release anything else. Empty skips the check.
@@ -79,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INFO_NAME: ${{ steps.info.outputs.name }}
           INFO_VERSION: ${{ steps.info.outputs.version }}
-          EXPECTED_SHA: ${{ inputs.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" != refs/heads/develop ]]; then

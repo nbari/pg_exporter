@@ -37,6 +37,7 @@ test: clippy fmt
   @echo "🔧 Using local test database (overriding .envrc)..."
   PG_EXPORTER_DSN="postgresql://postgres:${PGPASSWORD:-postgres}@${PG_HOST:-localhost}:${PG_PORT:-5432}/postgres" cargo test --locked -- --nocapture
   PG_EXPORTER_DSN="postgresql://postgres:${PGPASSWORD:-postgres}@${PG_HOST:-localhost}:${PG_PORT:-5432}/postgres" cargo test --locked --features telemetry -- --nocapture
+  bash scripts/test-release-develop.sh
 
 # Run only the replication topology integration test (primary+replica via testcontainers)
 test-replica:
