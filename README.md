@@ -676,6 +676,73 @@ visibly when the current collector data cannot be trusted:
 * **Failed collector scrapes** - concurrent scrapes, collector/query failures, and encoding failures return `503`; whole-scrape timeouts return `504`.
 * **No stale collector metrics** - failed collector scrapes return an error body, and database-down scrapes filter out any previous collector snapshot.
 
+## Health endpoints and Kubernetes probes
+
+| Endpoint | Checks | Answers |
+| --- | --- | --- |
+| `/livez` | The HTTP server and the runtime respond. It does not connect to PostgreSQL. | `200` |
+| `/health` | The above, plus a connection to PostgreSQL and a ping. | `200`, or `503` when PostgreSQL cannot be reached |
+
+Use `/livez` for a liveness probe and `/health` for a readiness probe. A liveness probe on
+`/health` restarts the exporter during every database outage, and a restart cannot repair
+the database. It also loses the signal of the outage: the running exporter keeps answering
+`/metrics` with `pg_up 0`, a restarting one fails the scrape itself. Do not probe `/metrics`
+either; every probe would run a full scrape.
+
+The image is distroless and has no shell, so `exec` probes cannot be used. A minimal
+Deployment with both probes, a non-root user and a read-only root filesystem:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pg-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pg-exporter
+  template:
+    metadata:
+      labels:
+        app: pg-exporter
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pg-exporter
+          image: ghcr.io/nbari/pg_exporter:latest
+          env:
+            - name: PG_EXPORTER_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: pg-exporter
+                  key: dsn
+          ports:
+            - name: metrics
+              containerPort: 9432
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+```
+
+While PostgreSQL is down the pod is not ready, and the exporter should still be scraped
+so that `pg_up 0` is recorded. Prometheus' Kubernetes service discovery also lists
+endpoints that are not ready (`__meta_kubernetes_endpoint_ready="false"`); check that your
+scrape configuration does not drop them.
+
 ## Systemd Boot Ordering
 
 For systemd deployments, ensure exporter startup is ordered after PostgreSQL to avoid early boot races:

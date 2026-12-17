@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Add `/livez`, a liveness endpoint that answers `200` without connecting to PostgreSQL.
+  `/health` still checks the database and is the readiness endpoint; a Kubernetes
+  liveness probe on it restarted the exporter during every database outage. The README
+  has a Deployment example with both probes.
+  [#53](https://github.com/nbari/pg_exporter/issues/53)
+
 ### Changed
 
 - Update dependencies, including `tokio` to 1.54.2, `tracing` to 0.1.45, `jiff` to 1.1.1,

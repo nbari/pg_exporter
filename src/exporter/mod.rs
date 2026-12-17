@@ -143,6 +143,7 @@ fn build_router(pool: sqlx::PgPool, registry: CollectorRegistry) -> Router {
     Router::new()
         .route("/metrics", get(handlers::metrics))
         .route("/health", get(handlers::health).options(handlers::health))
+        .route("/livez", get(handlers::live).options(handlers::live))
         .layer(middleware.layer(Extension(pool)).layer(Extension(registry)))
 }
 

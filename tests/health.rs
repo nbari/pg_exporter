@@ -141,3 +141,90 @@ async fn test_health_endpoint_returns_503_when_db_down() -> Result<()> {
     handle.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn test_livez_endpoint_returns_ok() -> Result<()> {
+    let port = common::get_available_port();
+    let dsn = common::get_test_dsn_secret();
+
+    let handle = tokio::spawn(async move {
+        pg_exporter::exporter::new(port, None, dsn, collector_config(&["default"])).await
+    });
+
+    assert!(
+        common::wait_for_server(port, 50).await,
+        "Server failed to start"
+    );
+
+    let client = reqwest::Client::new();
+    let url = format!("{}/livez", common::get_test_url(port));
+    let response = client.get(&url).send().await?;
+
+    assert_eq!(response.status(), 200);
+    let x_app = response
+        .headers()
+        .get("X-App")
+        .expect("X-App header should be present")
+        .to_str()?
+        .to_string();
+    assert!(x_app.contains(env!("CARGO_PKG_NAME")));
+
+    let body: Value = response.json().await?;
+    assert_eq!(body["name"], env!("CARGO_PKG_NAME"));
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        body.get("database").is_none(),
+        "/livez must not report database state: {body}"
+    );
+
+    for method in [reqwest::Method::HEAD, reqwest::Method::OPTIONS] {
+        let response = client.request(method.clone(), &url).send().await?;
+        assert_eq!(response.status(), 200, "{method} /livez");
+        assert!(response.text().await?.is_empty(), "{method} has no body");
+    }
+
+    handle.abort();
+
+    Ok(())
+}
+
+/// The reason `/livez` exists: with `PostgreSQL` unreachable, `/health` answers 503 and
+/// a liveness probe on it would restart the exporter, which is still able to answer
+/// `/metrics` with `pg_up 0`.
+#[tokio::test]
+async fn test_livez_endpoint_stays_ok_when_db_down() -> Result<()> {
+    let port = common::get_available_port();
+    let unavailable_db_port = common::get_available_port();
+    let dsn = SecretString::from(format!(
+        "postgresql://postgres:postgres@localhost:{unavailable_db_port}/postgres"
+    ));
+
+    let handle = tokio::spawn(async move {
+        pg_exporter::exporter::new(port, None, dsn, collector_config(&["default"])).await
+    });
+
+    assert!(
+        common::wait_for_server(port, 50).await,
+        "Server failed to start while DB is down"
+    );
+
+    let client = reqwest::Client::new();
+    let base = common::get_test_url(port);
+
+    let live = client.get(format!("{base}/livez")).send().await?;
+    assert_eq!(live.status(), 200, "liveness must not depend on PostgreSQL");
+
+    let health = client.get(format!("{base}/health")).send().await?;
+    assert_eq!(health.status(), 503, "readiness reflects the database");
+
+    let metrics = client.get(format!("{base}/metrics")).send().await?;
+    assert_eq!(metrics.status(), 200);
+    let body = metrics.text().await?;
+    assert!(
+        body.lines().any(|line| line == "pg_up 0"),
+        "the running exporter keeps reporting the outage: {body}"
+    );
+
+    handle.abort();
+    Ok(())
+}
