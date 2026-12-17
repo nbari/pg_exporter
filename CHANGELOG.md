@@ -44,8 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read renewed TLS files without a restart. The CA, client certificate and key named by
   `sslrootcert`, `sslcert` and `sslkey` were read once per process, so after a
   certificate rotation every connection failed until the exporter was restarted. They
-  are now compared before every scrape and health check, and new connections use the
-  renewed files. [#56](https://github.com/nbari/pg_exporter/issues/56)
+  are now compared every ten seconds, and new connections use the renewed files once
+  one connection has been opened with them; files that cannot connect leave the
+  previous ones in use. [#56](https://github.com/nbari/pg_exporter/issues/56)
 - Fall back to `pg_stats` when a database's bloat helper does not return the columns
   the collector reads, instead of dropping that database's bloat series. The helper's
   columns are checked in the catalog before it is called.

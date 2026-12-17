@@ -719,8 +719,8 @@ pub fn set_base_connect_options_from_dsn(dsn: &SecretString) -> Result<()> {
 
 /// Replace the base connect options with a value built again from the same DSN.
 ///
-/// Connections opened from now on use `opts`, and with it a TLS connector that has not
-/// been built yet. The default database is not touched: it comes from the DSN, which
+/// Connections opened from now on use `opts`, and with it the TLS connector built from
+/// the renewed files. The default database is not touched: it comes from the DSN, which
 /// does not change while the exporter runs.
 pub(crate) fn replace_base_connect_options(opts: PgConnectOptions) {
     *BASE_OPTS.write().unwrap_or_else(PoisonError::into_inner) = Some(opts);

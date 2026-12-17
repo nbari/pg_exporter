@@ -2,8 +2,9 @@
 //!
 //! The server changes to a certificate issued by another CA, as it does when a database
 //! is recreated or an operator rotates its certificates, and the file named by
-//! `sslrootcert` is replaced. A real subprocess isolates the exporter's process-wide
-//! connection configuration.
+//! `sslrootcert` is replaced. Before that, a file that is not a certificate must leave
+//! the working connection settings alone. A real subprocess isolates the exporter's
+//! process-wide connection configuration.
 
 mod common;
 
@@ -145,11 +146,55 @@ impl Exporter {
     }
 }
 
+/// The exporter compares the files every ten seconds, so a change takes that long to show.
+const NOTICED_WITHIN: Duration = Duration::from_secs(45);
+
+/// Sessions that are open keep working whatever the files say; close the exporter's so
+/// that the next scrape has to connect.
+async fn close_exporter_sessions(admin: &mut PgConnection) -> Result<()> {
+    admin
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+             WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'",
+        )
+        .await?;
+    Ok(())
+}
+
+/// A file that cannot open a connection must not cost the exporter the connector it has.
+async fn unusable_file_is_not_put_into_use(
+    exporter: &Exporter,
+    admin: &mut PgConnection,
+    ca_file: &Path,
+    exporter_logs: &Path,
+    usable: &str,
+) -> Result<()> {
+    replace_file(ca_file, "-----BEGIN CERTIFICATE-----\nnot a certificate\n")?;
+    timeout(NOTICED_WITHIN, async {
+        loop {
+            let logs = std::fs::read_to_string(exporter_logs)?;
+            if logs.contains("TLS files are not in use") || logs.contains("not verified yet") {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .context("the exporter did not report the unusable CA file")??;
+
+    close_exporter_sessions(admin).await?;
+    exporter
+        .assert_scrapes_every_database("with a CA file that is not a certificate")
+        .await?;
+    replace_file(ca_file, usable)
+}
+
 async fn rotate(
     exporter: &Exporter,
     container: &ContainerAsync<GenericImage>,
     admin: &mut PgConnection,
     ca_file: &Path,
+    exporter_logs: &Path,
 ) -> Result<()> {
     timeout(Duration::from_secs(30), async {
         while exporter.health().await.ok() != Some(200) {
@@ -162,20 +207,17 @@ async fn rotate(
         .assert_scrapes_every_database("before the rotation")
         .await?;
 
-    // The server changes to the certificate of the other authority. Sessions that are
-    // open keep working, so close the exporter's: the next scrape has to connect.
+    let first_ca = std::fs::read_to_string(ca_file)?;
+    unusable_file_is_not_put_into_use(exporter, admin, ca_file, exporter_logs, &first_ca).await?;
+
+    // The server changes to the certificate of the other authority.
     exec(
         container,
         "cp /tmp/server-b.crt /tmp/server.crt && cp /tmp/server-b.key /tmp/server.key",
     )
     .await?;
     admin.execute("SELECT pg_reload_conf()").await?;
-    admin
-        .execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-             WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'",
-        )
-        .await?;
+    close_exporter_sessions(admin).await?;
 
     // The exporter's CA file still holds the first authority, so it must refuse the
     // server now. This also proves that the server really changed.
@@ -192,9 +234,21 @@ async fn rotate(
     .context("the exporter kept trusting a certificate its CA file does not cover")??;
     ensure!(exporter.health().await? == 503);
 
-    // The renewed CA arrives in the same file. No restart: the next scrape reads it.
+    // The renewed CA arrives in the same file. No restart: the exporter notices it,
+    // connects with it, and from then on scrapes work again.
     let renewed = exec(container, "cat /tmp/ca-b.crt").await?;
     replace_file(ca_file, &renewed)?;
+    timeout(NOTICED_WITHIN, async {
+        loop {
+            let body = exporter.metrics().await?;
+            if has_series(&body, "pg_up 1") {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("the exporter did not put the renewed CA file into use")??;
     exporter
         .assert_scrapes_every_database("after the CA file was renewed")
         .await?;
@@ -264,8 +318,8 @@ async fn scenario(container: &ContainerAsync<GenericImage>) -> Result<()> {
         base_url: format!("http://127.0.0.1:{exporter_port}"),
     };
     let outcome = timeout(
-        Duration::from_secs(120),
-        rotate(&exporter, container, &mut admin, &ca_file),
+        Duration::from_secs(180),
+        rotate(&exporter, container, &mut admin, &ca_file, output.path()),
     )
     .await
     .context("TLS rotation scenario timed out")

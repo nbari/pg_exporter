@@ -276,15 +276,21 @@ TLS is configured in the DSN with the usual parameters, or with `PGSSLMODE`,
 
 The files named by `sslrootcert`, `sslcert` and `sslkey` are read again when their
 contents change, so a renewed CA, client certificate or key is used without a restart.
-The exporter compares the files before every scrape and every `/health` check; when one
-differs, the connections it opens from then on use the new files, and it logs
-`TLS files changed`. Connections that are already open keep the session they
-negotiated until the pool retires them, at most two minutes later.
+The exporter compares the files every ten seconds. When one differs it opens one
+connection with the new files, and only if that connection works do the connections it
+opens from then on use them; it then logs `TLS files changed`. Until then the previous
+ones stay in use, so a file that is missing, half written, or wrong does not break a
+working exporter: it logs `changed TLS files are not in use` with the reason, once, and
+tries again at the next check. A certificate and a key that are written one after the
+other are picked up when the pair is complete.
 
-Replace the files atomically, as Kubernetes does for a Secret mounted as a directory
-(not with `subPath`, which is never updated). If a certificate and its key are written
-one after the other, a scrape in between can fail with a TLS error; the next one reads
-the complete pair.
+Connections that are already open keep the session they negotiated. The pool replaces
+a connection once it is older than two minutes, the next time the connection is idle or
+handed back.
+
+In Kubernetes, mount the Secret as a directory: a file mounted with `subPath` is never
+updated. The files are not read when `sslmode` is `disable` or `allow`, which connect
+without TLS.
 
 ### Docker Secrets Support
 

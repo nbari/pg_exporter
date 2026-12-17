@@ -1,4 +1,4 @@
-use crate::exporter::{GIT_COMMIT_HASH, tls_files::TlsFiles};
+use crate::exporter::GIT_COMMIT_HASH;
 use axum::{
     body::Body,
     extract::Extension,
@@ -7,8 +7,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgPool};
-use std::sync::Arc;
-use tracing::{debug, error, info_span, instrument, warn};
+use tracing::{debug, error, info_span, instrument};
 use tracing_futures::Instrument as _;
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -108,16 +107,8 @@ fn app_headers(name: &str, version: &str, commit: Option<&str>) -> HeaderMap {
 }
 
 // Main axum handler for health
-#[instrument(skip(pool, tls_files), fields(http.route="/health"))]
-pub async fn health(
-    method: Method,
-    pool: Extension<PgPool>,
-    Extension(tls_files): Extension<Arc<TlsFiles>>,
-) -> impl IntoResponse {
-    // A readiness probe must recover after a certificate rotation as a scrape does.
-    if let Err(error) = tls_files.refresh(&pool.0).await {
-        warn!(%error, "could not apply renewed TLS files; keeping the current ones");
-    }
+#[instrument(skip(pool), fields(http.route="/health"))]
+pub async fn health(method: Method, pool: Extension<PgPool>) -> impl IntoResponse {
     let db_result = check_database_health(&pool.0).await;
     let health = create_health_response(db_result);
     let body = create_response_body(&method, &health);

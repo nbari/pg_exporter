@@ -299,10 +299,13 @@ runtime is available and it has not been explicitly required.
 
 `tests/tls_rotation.rs` runs the actual exporter binary with `sslmode=verify-full` and an
 `sslrootcert` file against a PostgreSQL container that holds two certificate authorities.
-The server changes to the certificate of the second authority and the exporter's sessions
-are closed; the exporter must then report `pg_up 0`, because its CA file still names the
-first authority. After the file is replaced, the next scrape must succeed for the shared
-pool and for a per-database connection, and `/health` must answer `200`, without a restart.
+First the CA file is overwritten with text that is not a certificate: the exporter must
+report it and keep scraping over new connections. Then the server changes to the
+certificate of the second authority and the exporter's sessions are closed; the exporter
+must report `pg_up 0`, because its CA file still names the first authority. After the
+file is replaced, scrapes must succeed again for the shared pool and for a per-database
+connection, and `/health` must answer `200`, without a restart. The exporter compares the
+files every ten seconds, so the test takes about half a minute.
 
 ```sh
 PG_EXPORTER_REQUIRE_TESTCONTAINERS=1 cargo test --locked --test tls_rotation

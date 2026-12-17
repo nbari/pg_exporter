@@ -19,7 +19,7 @@ use axum::{
 };
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use std::{net::IpAddr, str::FromStr, sync::Arc, time::Duration};
+use std::{net::IpAddr, str::FromStr, time::Duration};
 use tokio::{net::TcpListener, time::timeout};
 use tower::ServiceBuilder;
 use tower_http::{
@@ -52,20 +52,19 @@ pub async fn new(
     dsn: SecretString,
     collector_config: CollectorConfig,
 ) -> Result<()> {
-    // Before any connection is opened: the recorded TLS files must not be newer than
-    // the ones a connection was made with.
-    let tls_files = Arc::new(tls_files::TlsFiles::new(&dsn));
     let pool = connect_pool(&dsn)?;
 
     // Try to initialize version, but don't block startup if DB is down
     let _ = timeout(Duration::from_secs(1), initialize_version(&pool)).await;
 
     set_base_connect_options_from_dsn(&dsn).context("Failed to parse base DSN options")?;
+    // After the base options exist: the watcher replaces them when TLS files are renewed.
+    let tls_watcher = tls_files::watch(&dsn, pool.clone());
     let enabled_collectors = collector_config.enabled_collectors_in_order();
     warn_if_system_collector_remote(&dsn, &enabled_collectors);
     let registry = CollectorRegistry::new(&collector_config);
 
-    let app = build_router(pool.clone(), registry, tls_files);
+    let app = build_router(pool.clone(), registry);
 
     let (listener, bind_addr) = bind_listener(port, listen).await?;
 
@@ -76,6 +75,10 @@ pub async fn new(
     run_server(listener, app).await;
 
     info!("shutting down");
+
+    if let Some(watcher) = tls_watcher {
+        watcher.abort();
+    }
 
     let close_timeout = get_connect_timeout();
     let closed = timeout(close_timeout, pool.close())
@@ -127,11 +130,7 @@ async fn initialize_version(pool: &sqlx::PgPool) -> Result<()> {
     Ok(())
 }
 
-fn build_router(
-    pool: sqlx::PgPool,
-    registry: CollectorRegistry,
-    tls_files: Arc<tls_files::TlsFiles>,
-) -> Router {
+fn build_router(pool: sqlx::PgPool, registry: CollectorRegistry) -> Router {
     let trace_layer = TraceLayer::new_for_http()
         .make_span_with(make_span)
         .on_response(on_response);
@@ -152,12 +151,7 @@ fn build_router(
         .route("/metrics", get(handlers::metrics))
         .route("/health", get(handlers::health).options(handlers::health))
         .route("/livez", get(handlers::live).options(handlers::live))
-        .layer(
-            middleware
-                .layer(Extension(pool))
-                .layer(Extension(registry))
-                .layer(Extension(tls_files)),
-        )
+        .layer(middleware.layer(Extension(pool)).layer(Extension(registry)))
 }
 
 async fn bind_listener(port: u16, listen: Option<String>) -> Result<(TcpListener, String)> {
