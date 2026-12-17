@@ -118,7 +118,9 @@ the exporter. With `--collector.statements` that text is also exported as a metr
 which can republish a password from a statement such as `CREATE ROLE ... PASSWORD '...'`;
 see [Secrets in `query_short`](src/collectors/statements/README.md#secrets-in-query_short).
 `--collector.sequences` is the one collector that needs an extra grant; see its
-[required privileges](src/collectors/sequences/README.md#required-privileges).
+[required privileges](src/collectors/sequences/README.md#required-privileges). Like
+`CONNECT`, that grant has to cover what is created later: its default privileges must
+name the role that creates the sequences (`ALTER DEFAULT PRIVILEGES FOR ROLE ...`).
 
 Verify the effective role configuration:
 
