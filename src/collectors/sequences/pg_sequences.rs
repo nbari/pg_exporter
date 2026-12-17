@@ -20,9 +20,10 @@ const SEQUENCE_LABELS: [&str; 4] = ["schemaname", "sequencename", "datname", "cy
 /// `used_ratio` is the share of the values the sequence can hand out that are gone. A
 /// sequence hands out `total = (max_value - min_value) div |increment_by| + 1` values at
 /// most; `remaining` of them are still ahead of `last_value` in the direction the
-/// sequence moves, so `used_ratio = (total - remaining) / total`. It is `1` exactly when
-/// the next `nextval` fails (or wraps, with `CYCLE`). For the default ascending sequence
-/// (`min_value = 1`, `increment_by = 1`) it is `last_value / max_value`.
+/// sequence moves, so `used_ratio = (total - remaining) / total`. It is `1` when none is
+/// left: the next `nextval` that has to take a value from the sequence fails, or wraps
+/// with `CYCLE`. For the default ascending sequence (`min_value = 1`, `increment_by = 1`)
+/// it is `last_value / max_value`.
 ///
 /// The arithmetic is `numeric` because the width of a `bigint` range does not fit in a
 /// `bigint`. `div()` is the exact integer quotient; `/` would round a quotient just below
@@ -45,7 +46,10 @@ const SEQUENCE_LABELS: [&str; 4] = ["schemaname", "sequencename", "datname", "cy
 ///
 /// `last_value` is the live state of the sequence and the bounds come from the
 /// statement's catalog snapshot. An `ALTER SEQUENCE` that commits in between makes them
-/// disagree; the ratio then falls outside `0..=1` and `publish` leaves the sample out.
+/// disagree. A value outside the bounds proves it, and that row is left out here
+/// (`in_bounds`), before the integer division can turn it into a plausible ratio;
+/// `publish` also drops a ratio outside `0..=1`. A new value that happens to lie inside
+/// the old bounds cannot be told apart and is measured against them for one scrape.
 /// `last_value` is read once per row: its function is volatile, so the planner does not
 /// flatten the view into this query.
 const PG_SEQUENCES_QUERY: &str = r"
@@ -61,6 +65,7 @@ const PG_SEQUENCES_QUERY: &str = r"
             seq.schemaname,
             seq.sequencename,
             seq.cycle,
+            COALESCE(seq.seq_last BETWEEN seq.seq_min AND seq.seq_max, true) AS in_bounds,
             div(seq.seq_max - seq.seq_min, seq.step) + 1 AS total,
             CASE
                 WHEN seq.seq_last IS NOT NULL AND seq.ascending THEN
@@ -94,6 +99,7 @@ const PG_SEQUENCES_QUERY: &str = r"
                   AND c.relkind = 'S'
         ) seq
     ) counted
+    WHERE counted.in_bounds
     ";
 
 /// One database's samples, or `None` when the database was skipped.
@@ -143,7 +149,7 @@ impl PgSequencesCollector {
             used_ratio: GaugeVec::new(
                 Opts::new(
                     "pg_sequence_used_ratio",
-                    "Share of the values the sequence can hand out that are gone (1 = the next nextval fails), by schema, sequence, and database; cycle says whether it wraps instead of failing",
+                    "Share of the values the sequence can hand out that are gone (1 = none is left), by schema, sequence, and database; cycle says whether it wraps instead of failing",
                 ),
                 &SEQUENCE_LABELS,
             )
@@ -435,6 +441,8 @@ mod tests {
         assert!(PG_SEQUENCES_QUERY.contains("/ NULLIF(counted.total, 0))::double precision"));
         assert_eq!(PG_SEQUENCES_QUERY.matches(" / ").count(), 1);
         assert_eq!(PG_SEQUENCES_QUERY.matches("div(").count(), 5);
+        // A live value outside the snapshot's bounds is not measured against them.
+        assert!(PG_SEQUENCES_QUERY.contains("WHERE counted.in_bounds"));
         // A NULL last_value is only measured for a sequence the role may read.
         assert!(!PG_SEQUENCES_QUERY.contains("COALESCE(s.last_value"));
         assert!(PG_SEQUENCES_QUERY.contains("has_sequence_privilege(c.oid, 'SELECT,USAGE')"));

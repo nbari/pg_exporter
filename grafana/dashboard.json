@@ -12180,7 +12180,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "description": "How many sequences the exporter role cannot read. They have no used ratio at all, so the other panels of this row say nothing about them, however full they are. 0 (green) = every sequence is measured. Above 0 (orange) = grant SELECT on the sequences to the exporter role and set default privileges for the role that creates them; pg_monitor does not include that. On a standby the number also includes unlogged sequences, which have no value there. See the sequences collector's README, 'Required privileges'.",
+          "description": "How many sequences the exporter role cannot read. They have no used ratio at all, so the other panels of this row say nothing about them, however full they are. 0 (green) = in the databases the exporter sampled, no sequence is hidden from it by a missing grant. Above 0 (orange) = grant SELECT on the sequences to the exporter role and set default privileges for the role that creates them; pg_monitor does not include that. On a standby the number also includes unlogged sequences, which have no value there. See the sequences collector's README, 'Required privileges'.",
           "fieldConfig": {
             "defaults": {
               "mappings": [],

@@ -812,7 +812,8 @@ service discovery also lists targets that are not ready and only labels them
 (`__meta_kubernetes_pod_ready` with `role: pod`, `__meta_kubernetes_endpoint_ready` with
 `role: endpoints`, `__meta_kubernetes_endpointslice_endpoint_conditions_ready` with
 `role: endpointslice`), so check that your relabeling does not drop them. A scrape sent
-to the Service's cluster IP does not reach a pod that is not ready.
+to the Service's cluster IP does not reach a pod that is not ready, unless the Service
+sets `publishNotReadyAddresses`.
 
 ## Systemd Boot Ordering
 

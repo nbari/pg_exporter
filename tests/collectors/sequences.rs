@@ -563,3 +563,107 @@ async fn test_sequences_unused_sequence_is_measured_from_its_start_value() -> Re
     pool.close().await;
     Ok(())
 }
+
+/// The bounds come from the statement's catalog snapshot and the value from the live
+/// sequence. An `ALTER SEQUENCE` that commits in between must not be measured as if the
+/// new value belonged to the old bounds: with `INCREMENT 60`, a value 40 above the old
+/// maximum would be "no value left", while the sequence has one more.
+///
+/// `ALTER SEQUENCE` holds a lock that the collector's read of the value waits for, so a
+/// statement that started before the change reads the value after it. Collectors of
+/// tests running in parallel read this database too and wait on the same lock, so a
+/// waiter does not prove that this test's scrape is the one that raced. A scrape that
+/// did not race measures the new state, which is below `1`; the scenario is repeated
+/// until one did.
+#[tokio::test]
+async fn test_sequences_value_outside_the_snapshot_bounds_is_left_out() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let test_db = common::IsolatedTestDatabase::new("sequences_altered").await?;
+    let sequence_name = next_sequence_name("altered");
+    let qualified = qualified_sequence_name(&sequence_name);
+    execute_ddl(
+        test_db.pool(),
+        format!("CREATE SEQUENCE {qualified} INCREMENT 60 MAXVALUE 100"),
+    )
+    .await?;
+    advance_sequence(test_db.pool(), &sequence_name).await?;
+
+    let collector = SequencesCollector::with_min_ratio(0.0);
+    let registry = Registry::new();
+    collector.register_metrics(&registry)?;
+
+    let mut left_out = false;
+    let mut max_value: i64 = 100;
+    for _ in 0..20 {
+        let mut altering = test_db.pool().begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER SEQUENCE {qualified} MAXVALUE {}",
+            max_value + 120
+        )))
+        .execute(&mut *altering)
+        .await?;
+        sqlx::query("SELECT setval($1::regclass, $2)")
+            .bind(&qualified)
+            .bind(max_value + 40)
+            .execute(&mut *altering)
+            .await?;
+        max_value += 120;
+
+        let scrape = {
+            let collector = collector.clone();
+            let pool = pool.clone();
+            tokio::spawn(async move { collector.collect(&pool).await })
+        };
+        for _ in 0..200 {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                     SELECT FROM pg_catalog.pg_locks l
+                     JOIN pg_catalog.pg_database d ON d.oid = l.database
+                     WHERE d.datname = $1 AND l.locktype = 'relation' AND NOT l.granted)",
+            )
+            .bind(test_db.database_name())
+            .fetch_one(&pool)
+            .await?;
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Time for this test's scrape to be among the waiters.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        altering.commit().await?;
+        scrape.await??;
+
+        assert_eq!(
+            unreadable_count(&registry, test_db.database_name()),
+            Some(0.0),
+            "the database was sampled"
+        );
+        match sequence_metric_value(&registry, test_db.database_name(), &sequence_name) {
+            None => {
+                left_out = true;
+                break;
+            }
+            Some(value) => assert!(
+                value < 1.0,
+                "the new value was measured against the old bounds: {value}"
+            ),
+        }
+    }
+    assert!(
+        left_out,
+        "no scrape read the sequence while it was being altered"
+    );
+
+    // The next scrape sees the new bounds: one value is left.
+    collector.collect(&pool).await?;
+    let settled = sequence_metric_value(&registry, test_db.database_name(), &sequence_name);
+    assert!(
+        settled.is_some_and(|value| value > 0.5 && value < 1.0),
+        "{settled:?}"
+    );
+
+    test_db.cleanup().await?;
+    pool.close().await;
+    Ok(())
+}
