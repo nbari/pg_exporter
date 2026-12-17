@@ -276,13 +276,13 @@ TLS is configured in the DSN with the usual parameters, or with `PGSSLMODE`,
 
 The files named by `sslrootcert`, `sslcert` and `sslkey` are read again when their
 contents change, so a renewed CA, client certificate or key is used without a restart.
-The exporter compares the files every ten seconds. When one differs it opens one
-connection with the new files, and only if that connection works do the connections it
-opens from then on use them; it then logs `TLS files changed`. Until then the previous
-ones stay in use, so a file that is missing, half written, or wrong does not break a
-working exporter: it logs `changed TLS files are not in use` with the reason, once, and
-tries again at the next check. A certificate and a key that are written one after the
-other are picked up when the pair is complete.
+The exporter reads the files every ten seconds. When one differs it opens one connection
+with the new contents, and only if that connection works do the connections it opens
+from then on use them; with `-v` it then logs `TLS files changed`. Until then the
+previous ones stay in use, so a file that is missing, half written, or wrong does not
+break a working exporter: it logs the error `changed TLS files are not in use` with the
+reason, once, and tries again at the next check. A certificate and a key that are
+written one after the other are picked up when the pair is complete.
 
 Connections that are already open keep the session they negotiated. The pool replaces
 a connection once it is older than two minutes, the next time the connection is idle or
@@ -290,7 +290,8 @@ handed back.
 
 In Kubernetes, mount the Secret as a directory: a file mounted with `subPath` is never
 updated. The files are not read when `sslmode` is `disable` or `allow`, which connect
-without TLS.
+without TLS. A parameter that names a directory, a FIFO or another special file is
+refused at startup.
 
 ### Docker Secrets Support
 

@@ -59,7 +59,7 @@ pub async fn new(
 
     set_base_connect_options_from_dsn(&dsn).context("Failed to parse base DSN options")?;
     // After the base options exist: the watcher replaces them when TLS files are renewed.
-    let tls_watcher = tls_files::watch(&dsn, pool.clone());
+    let tls_watcher = tls_files::watch(&dsn, pool.clone())?;
     let enabled_collectors = collector_config.enabled_collectors_in_order();
     warn_if_system_collector_remote(&dsn, &enabled_collectors);
     let registry = CollectorRegistry::new(&collector_config);
@@ -76,9 +76,7 @@ pub async fn new(
 
     info!("shutting down");
 
-    if let Some(watcher) = tls_watcher {
-        watcher.abort();
-    }
+    drop(tls_watcher);
 
     let close_timeout = get_connect_timeout();
     let closed = timeout(close_timeout, pool.close())
