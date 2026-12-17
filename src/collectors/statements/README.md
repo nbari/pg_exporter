@@ -238,7 +238,9 @@ exported in `query_short` like any other.
 ### Secrets in `query_short`
 
 PostgreSQL replaces constants with `$1`, `$2`, ... in ordinary queries, but not in every
-utility statement. A statement such as
+utility statement, and not in every ordinary query either (see
+[Literals in ordinary statements](#literals-in-ordinary-statements) below). A statement
+such as
 
 ```sql
 CREATE ROLE app LOGIN PASSWORD 'correct horse battery staple';
@@ -262,11 +264,48 @@ This needs a secret-bearing statement to rank in the top-N by total execution ti
 is unlikely on a busy server and realistic on a quiet one or shortly after a statistics
 reset.
 
-The one control that rules it out is `--statements.query-text-refresh=0`: the exporter
-never reads query texts, `query_short` stays `<unknown>` and statements are identified by
-`queryid`.
+#### Literals in ordinary statements
 
-Two server-side measures reduce it, each within limits:
+An ordinary statement can be stored with its literals too. The PostgreSQL documentation
+says so for `pg_stat_statements`: "Queries on which normalization can be applied may be
+observed with constant values in `pg_stat_statements`, especially when there is a high
+rate of entry deallocations."
+
+Constants are replaced when the entry is created during parse analysis. When the entry
+is created later, at execution, PostgreSQL stores the text as the client sent it. That
+happens to a prepared statement whose entry is gone by the time it runs again: after a
+`pg_stat_statements_reset()`, or after the entry was evicted because the table was full.
+
+```sql
+PREPARE p AS SELECT length('fake_secret_literal') AS n FROM pg_sleep(0.2);
+EXECUTE p;                        -- stored as: PREPARE p AS SELECT length($1) AS n FROM pg_sleep($2)
+SELECT pg_stat_statements_reset();
+EXECUTE p;                        -- stored as: PREPARE p AS SELECT length('fake_secret_literal') AS n FROM pg_sleep(0.2)
+```
+
+```text
+query_short="PREPARE p AS SELECT length('fake_secret_literal') AS n FROM pg_sleep(0.2)"
+```
+
+Statements prepared at the protocol level, as the statement caches of most drivers do,
+behave the same way. The exposure needs a client that writes a secret or personal data
+into the SQL text instead of passing it as a bind parameter, together with a reset (which
+an operator or a monitoring tool may run routinely) or a busy entry table.
+
+- Pass sensitive values as bind parameters. A bind parameter is never part of the
+  statement text, so no reset or eviction can bring it back.
+- `pg_stat_statements.track_utility = off` does not cover this path: the entry belongs
+  to the prepared query, not to a utility statement.
+- A higher `pg_stat_statements.max` makes eviction less frequent. It does not prevent it,
+  and it does nothing about resets.
+
+#### Controls
+
+The one control that rules out both paths is `--statements.query-text-refresh=0`: the
+exporter never reads query texts, `query_short` stays `<unknown>` and statements are
+identified by `queryid`.
+
+Two server-side measures reduce the exposure of utility statements, each within limits:
 
 - `pg_stat_statements.track_utility = off` stops utility statements from being recorded
   from then on, and loses their statistics. It does not remove entries recorded before

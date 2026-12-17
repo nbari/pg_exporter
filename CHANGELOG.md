@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ALTER DEFAULT PRIVILEGES FOR ROLE ...`). Without it, sequences the application
   owner created later stayed unreadable for the exporter.
   [#52](https://github.com/nbari/pg_exporter/issues/52)
+- Document that `query_short` can also carry the literals of an ordinary statement, not
+  only of a utility statement: a prepared statement that runs again after a statistics
+  reset or an eviction is stored verbatim, and `pg_stat_statements.track_utility = off`
+  does not cover it. [#55](https://github.com/nbari/pg_exporter/issues/55)
 
 ## [0.24.0] - 2026-12-08
 
