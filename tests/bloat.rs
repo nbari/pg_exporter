@@ -853,7 +853,8 @@ async fn helper_script_upgrades_an_earlier_helper_and_can_be_run_again() -> Resu
 #[tokio::test]
 async fn helper_script_does_not_adopt_a_schema_owned_by_another_role() -> Result<()> {
     let db = common::IsolatedTestDatabase::new("bloat_helper_own").await?;
-    let role = format!("bloat_schema_owner_{}", std::process::id());
+    // Named after the test database, which is unique on this server.
+    let role = format!("owner_{}", db.database_name());
     let mut conn = db.pool().acquire().await?;
     let outcome = async {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -884,14 +885,57 @@ async fn helper_script_does_not_adopt_a_schema_owned_by_another_role() -> Result
         Ok(())
     }
     .await;
-    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+    // The role owns a schema in this database, so the schema goes first. A failed
+    // cleanup fails the test after the scenario's own error.
+    let dropped = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP SCHEMA IF EXISTS pgexporter CASCADE; DROP ROLE IF EXISTS {role}"
     )))
     .execute(&mut *conn)
     .await;
     drop(conn);
-    db.cleanup().await?;
-    outcome
+    let database_dropped = db.cleanup().await;
+    outcome?;
+    dropped?;
+    database_dropped
+}
+
+/// `pg_monitor` may call the helper; it must not be able to grant that to other roles,
+/// whatever the installer's default privileges say.
+#[tokio::test]
+async fn helper_script_leaves_pg_monitor_no_right_to_grant_the_helper() -> Result<()> {
+    let db = common::IsolatedTestDatabase::new("bloat_helper_acl").await?;
+    let mut conn = db.pool().acquire().await?;
+    let outcome = async {
+        sqlx::raw_sql(HELPER_SCRIPT).execute(&mut *conn).await?;
+        sqlx::raw_sql(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA pgexporter
+                 GRANT EXECUTE ON FUNCTIONS TO pg_monitor WITH GRANT OPTION",
+        )
+        .execute(&mut *conn)
+        .await?;
+        // The upgrade drops and creates the function, so the default applies to it.
+        sqlx::raw_sql(HELPER_SCRIPT).execute(&mut *conn).await?;
+
+        let grants: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT acl.grantee::pg_catalog.regrole::text, acl.is_grantable
+             FROM pg_catalog.pg_proc p
+             CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl
+             WHERE p.oid = 'pgexporter.column_stats()'::pg_catalog.regprocedure
+               AND acl.grantee <> p.proowner",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        ensure!(
+            grants == [("pg_monitor".to_string(), false)],
+            "pg_monitor gets EXECUTE without the right to grant it: {grants:?}"
+        );
+        Ok(())
+    }
+    .await;
+    drop(conn);
+    let database_dropped = db.cleanup().await;
+    outcome?;
+    database_dropped
 }
 
 const HELPER_COLUMNS: &str = "schemaname pg_catalog.name, tablename pg_catalog.name, \
@@ -1022,6 +1066,37 @@ async fn helper_errors_at_query_time_fall_back_to_pg_stats() -> Result<()> {
             "{sqlstate} ({meaning}): the database keeps its estimates"
         );
     }
+
+    // The installed helper, and beside it a function of the same name that can also be
+    // called without arguments: the probe accepts the helper, the call is ambiguous.
+    sqlx::query("DROP FUNCTION pgexporter.column_stats()")
+        .execute(db.pool())
+        .await?;
+    let mut conn = db.pool().acquire().await?;
+    sqlx::raw_sql(HELPER_SCRIPT).execute(&mut *conn).await?;
+    drop(conn);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION pgexporter.column_stats(unused integer DEFAULT 0)
+         RETURNS TABLE ({HELPER_COLUMNS}) LANGUAGE sql
+         AS $$ SELECT NULL::name, NULL::name, NULL::name, NULL::int4, NULL::float4 WHERE false $$"
+    )))
+    .execute(db.pool())
+    .await?;
+    let payload = registry.collect_all(&admin).await?;
+    stats_source_is(&payload, database, "pg_stats")
+        .context("42725 (ambiguous_function) must fall back to pg_stats")?;
+    ensure!(
+        only_value(
+            &payload,
+            database,
+            "pg_table_bloat_bytes",
+            "relname=\"churn\""
+        )? > 0.0,
+        "42725 (ambiguous_function): the database keeps its estimates"
+    );
+    sqlx::query("DROP FUNCTION pgexporter.column_stats(integer)")
+        .execute(db.pool())
+        .await?;
 
     // Any other failure of the helper is still an error for this database, not a
     // silent switch of source.

@@ -23,6 +23,7 @@ const HAS_HELPER: &str = include_str!("has_helper.sql");
 const INVALID_SCHEMA_NAME: &str = "3F000";
 const UNDEFINED_COLUMN: &str = "42703";
 const DATATYPE_MISMATCH: &str = "42804";
+const AMBIGUOUS_FUNCTION: &str = "42725";
 
 struct DatabaseSamples {
     source: &'static str,
@@ -56,7 +57,9 @@ impl sqlx::FromRow<'_, PgRow> for HelperProbe {
 /// The probe and the query are two statements. A DBA can revoke or remove the helper
 /// in between (`UNDEFINED_FUNCTION`, `INSUFFICIENT_PRIVILEGE`, `INVALID_SCHEMA_NAME`),
 /// or replace it with one from another release whose columns differ
-/// (`UNDEFINED_COLUMN`, `DATATYPE_MISMATCH`).
+/// (`UNDEFINED_COLUMN`, `DATATYPE_MISMATCH`). The probe looks at the function without
+/// arguments only; a second `column_stats` whose arguments all have defaults makes the
+/// call ambiguous (`AMBIGUOUS_FUNCTION`).
 fn helper_cannot_serve(error: &sqlx::Error) -> bool {
     matches!(
         error
@@ -69,6 +72,7 @@ fn helper_cannot_serve(error: &sqlx::Error) -> bool {
                 | INVALID_SCHEMA_NAME
                 | UNDEFINED_COLUMN
                 | DATATYPE_MISMATCH
+                | AMBIGUOUS_FUNCTION
         )
     )
 }

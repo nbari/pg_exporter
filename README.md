@@ -683,7 +683,9 @@ freshness of estimates.
 
 Run the same script again, in each database, as a superuser. It replaces the
 function in one transaction, sets its grants again, and can be run any number
-of times, so deployment tooling can apply it on every release:
+of times, so deployment tooling can apply it on every release. If you built a
+view or a function of your own on `pgexporter.column_stats()`, the script stops
+without changing anything; drop that object first and create it again afterwards.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -d "$ADMIN_DSN" -f scripts/bloat-stats-helper.sql
@@ -700,10 +702,14 @@ There is no series for a database without a helper. A helper installed by the
 script of release 0.24.0 has no marker and reports `0`; it returns the same
 columns and keeps working. The script in this repository installs version `1`.
 When a release changes the helper, its changelog says so and names the new
-version; until the script has been run again, the databases with the earlier
-helper report `pg_bloat_stats_source{source="pg_stats"}`, keep the estimates
-`pg_stats` allows, and the exporter logs a warning. To find databases whose
-installed helper is not being used:
+version. What decides whether an installed helper is used is the columns it
+returns, not its version: one that returns what the release reads keeps being
+used. One that does not is left alone, the database reports
+`pg_bloat_stats_source{source="pg_stats"}` and keeps the estimates `pg_stats`
+allows, and the exporter logs a warning, until the script has been run again.
+A helper that fails for another reason, such as a statement timeout, is still an
+error for that database. To find databases whose installed helper is not being
+used:
 
 ```promql
 pg_bloat_helper_version

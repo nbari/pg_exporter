@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Make `scripts/bloat-stats-helper.sql` re-runnable: it upgrades an installed bloat
   helper in place and records its version, which the collector exports as
   `pg_bloat_helper_version{datname}`. A `pgexporter` schema that a superuser does not
-  own is still refused. [#51](https://github.com/nbari/pg_exporter/issues/51)
+  own is still refused, and `pg_monitor` is left without the right to grant the helper
+  to other roles. [#51](https://github.com/nbari/pg_exporter/issues/51)
 
 ### Changed
 
@@ -48,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one connection has been opened with them; files that cannot connect leave the
   previous ones in use. [#56](https://github.com/nbari/pg_exporter/issues/56)
 - Fall back to `pg_stats` when a database's bloat helper does not return the columns
-  the collector reads, instead of dropping that database's bloat series. The helper's
+  the collector reads, or cannot be called because a second function of its name makes
+  the call ambiguous, instead of dropping that database's bloat series. The helper's
   columns are checked in the catalog before it is called.
   [#51](https://github.com/nbari/pg_exporter/issues/51)
 - Stop reporting a sequence the exporter role cannot read as `pg_sequence_used_ratio 0`.

@@ -25,8 +25,11 @@ $check$;
 CREATE SCHEMA IF NOT EXISTS pgexporter;
 REVOKE ALL ON SCHEMA pgexporter FROM PUBLIC;
 
--- CREATE OR REPLACE cannot change the returned columns, so an earlier helper is
--- dropped and created again. Its grants are set below.
+-- CREATE OR REPLACE cannot change the returned columns and would keep the
+-- owner and the grants of whatever is there, so an earlier helper is dropped and
+-- created again. Its grants are set below. If a view or another function was
+-- built on the helper, the drop fails and the transaction changes nothing: drop
+-- that object first and create it again afterwards.
 DROP FUNCTION IF EXISTS pgexporter.column_stats();
 CREATE FUNCTION pgexporter.column_stats()
 RETURNS TABLE (
@@ -65,11 +68,19 @@ COMMENT ON FUNCTION pgexporter.column_stats() IS 'pg_exporter bloat helper v1';
 REVOKE ALL ON FUNCTION pgexporter.column_stats() FROM PUBLIC;
 GRANT USAGE ON SCHEMA pgexporter TO pg_monitor;
 GRANT EXECUTE ON FUNCTION pgexporter.column_stats() TO pg_monitor;
+-- pg_monitor may call the helper, not hand it on.
+REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION pgexporter.column_stats() FROM pg_monitor;
 
--- Refuse unexpected grants from the installer's ALTER DEFAULT PRIVILEGES.
+-- Refuse unexpected grants from the installer's ALTER DEFAULT PRIVILEGES, and a
+-- schema that someone else created between the first check and CREATE SCHEMA.
 DO $check$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = current_user AND rolsuper)
+        OR NOT EXISTS (
+            SELECT FROM pg_catalog.pg_namespace n
+            JOIN pg_catalog.pg_roles owner ON owner.oid = n.nspowner
+            WHERE n.nspname = 'pgexporter' AND owner.rolsuper
+        )
         OR EXISTS (
             SELECT FROM pg_catalog.pg_namespace n
             CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) acl
@@ -80,10 +91,11 @@ BEGIN
             SELECT FROM pg_catalog.pg_proc p
             CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl
             WHERE p.oid = 'pgexporter.column_stats()'::pg_catalog.regprocedure
-              AND acl.grantee NOT IN (p.proowner, 'pg_monitor'::pg_catalog.regrole)
+              AND (acl.grantee NOT IN (p.proowner, 'pg_monitor'::pg_catalog.regrole)
+                   OR (acl.grantee <> p.proowner AND acl.is_grantable))
         )
     THEN
-        RAISE EXCEPTION 'Install the bloat helper as a superuser with no extra default grants on its function or CREATE on its schema';
+        RAISE EXCEPTION 'Install the bloat helper as a superuser, in a schema a superuser owns, with no extra default grants on its function or CREATE on its schema';
     END IF;
 END
 $check$;

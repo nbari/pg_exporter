@@ -11,7 +11,9 @@
 -- The return columns are checked here, in the catalog, so that a helper from
 -- another release is "not available" and the estimate query is not sent to fail.
 -- Extra columns are accepted: a newer helper can add some and keep serving this
--- query.
+-- query. Only columns declared as OUT or TABLE parameters are recognized, which
+-- is what the installer creates; a function returning a named composite type is
+-- "not compatible".
 WITH helper AS (
     SELECT p.oid, n.oid AS schema_oid, p.proretset,
            p.proargnames, p.proallargtypes, p.proargmodes
