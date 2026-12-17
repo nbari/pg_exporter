@@ -153,9 +153,9 @@ fn sequences_min_ratio_arg() -> Arg {
         .long("sequences.min-ratio")
         .help("Minimum pg_sequences used-ratio a sequence must reach to be exported")
         .long_help(
-            "Minimum pg_sequences used-ratio (share of the min_value..max_value range \
-             consumed, 0.0-1.0) a sequence must reach before --collector.sequences exports \
-             it.\n\n\
+            "Minimum pg_sequences used-ratio (share of the values the sequence can hand \
+             out that are gone, 0.0-1.0) a sequence must reach before --collector.sequences \
+             exports it.\n\n\
              This keeps cardinality bounded: a healthy database whose sequences are all far from \
              their maximum exports nothing, and only sequences approaching exhaustion appear. \
              Lower values surface more sequences earlier; higher values stay quiet until a \

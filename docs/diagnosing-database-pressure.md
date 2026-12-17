@@ -460,9 +460,12 @@ topk(20, pg_sequence_used_ratio{job="$job", instance="$instance", datname=~"$dat
 count(pg_sequence_used_ratio{job="$job", instance="$instance"} >= 0.9) or vector(0)
 ```
 
-The ratio is the position of `last_value` inside the sequence's `min_value`..`max_value`
-range in its direction of travel, so descending sequences are measured too; `cycle="true"`
-marks the ones that wrap around instead of failing.
+The ratio is the share of the values the sequence can hand out that are gone, counted
+in its direction of travel and in steps of its increment, so descending sequences are
+measured too and `1` means that the next `nextval` fails. `cycle="true"` marks the
+sequences that wrap around instead of failing. The
+[collector's README](../src/collectors/sequences/README.md#metrics) lists what the ratio
+cannot show, such as a sequence restarted at a new position and not used since.
 
 A sequence the exporter role cannot read is not measured at all. `pg_monitor` does not
 include that privilege, so check the grant before trusting an empty panel:

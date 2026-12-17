@@ -127,10 +127,9 @@ async fn unreadable_sequences_are_counted_not_reported_as_zero() -> Result<()> {
         return Ok(());
     }
 
-    let role = format!("exporter_sequences_{}", std::process::id());
-    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
-        .execute(admin)
-        .await;
+    // Named after the test database, which is unique on this server: process ids repeat
+    // across the containers that can share it.
+    let role = format!("role_{database}");
 
     let outcome = async {
         seed(admin, &role).await?;
@@ -209,12 +208,19 @@ async fn unreadable_sequences_are_counted_not_reported_as_zero() -> Result<()> {
     }
     .await;
 
-    // The role owns nothing; its grants go with the database.
-    test_db.cleanup().await?;
-    let admin = sqlx::PgPool::connect(&common::get_test_dsn()).await?;
-    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
-        .execute(&admin)
-        .await;
-    admin.close().await;
-    outcome
+    // The role owns nothing; its grants go with the database. Both cleanups run whatever
+    // the other one did, and a failed cleanup fails the test after the scenario's own error.
+    let database_dropped = test_db.cleanup().await;
+    let role_dropped = async {
+        let admin = sqlx::PgPool::connect(&common::get_test_dsn()).await?;
+        let dropped = sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
+            .execute(&admin)
+            .await;
+        admin.close().await;
+        dropped.map(|_| ()).map_err(anyhow::Error::from)
+    }
+    .await;
+    outcome?;
+    database_dropped?;
+    role_dropped
 }

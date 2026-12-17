@@ -433,3 +433,133 @@ async fn test_sequences_cycle_label_tells_wrapping_sequences_apart() -> Result<(
     pool.close().await;
     Ok(())
 }
+
+/// `1` has to mean "the next `nextval` fails". With `INCREMENT 60` in `1..=100` the
+/// sequence hands out 1 and 61 and then fails, at 61 % of its numeric range.
+#[tokio::test]
+async fn test_sequences_ratio_counts_the_values_the_increment_can_reach() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let test_db = common::IsolatedTestDatabase::new("sequences_increment").await?;
+    let ascending = next_sequence_name("step_up");
+    let descending = next_sequence_name("step_down");
+    let pooled = next_sequence_name("pooled");
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} INCREMENT 60 MAXVALUE 100",
+            qualified_sequence_name(&ascending)
+        ),
+    )
+    .await?;
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} INCREMENT -60 MINVALUE -100 MAXVALUE -1",
+            qualified_sequence_name(&descending)
+        ),
+    )
+    .await?;
+    // The allocation size of a pooled ORM generator: 1, 51, ... 951, twenty values.
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} INCREMENT 50 MAXVALUE 1000",
+            qualified_sequence_name(&pooled)
+        ),
+    )
+    .await?;
+
+    let collector = SequencesCollector::with_min_ratio(0.0);
+    let registry = Registry::new();
+    collector.register_metrics(&registry)?;
+    let value = |name: &str| sequence_metric_value(&registry, test_db.database_name(), name);
+
+    for name in [&ascending, &descending, &pooled] {
+        advance_sequence(test_db.pool(), name).await?;
+    }
+    collector.collect(&pool).await?;
+    assert_eq!(value(&ascending), Some(0.5), "one of two values is gone");
+    assert_eq!(value(&descending), Some(0.5), "one of two values is gone");
+    assert_eq!(value(&pooled), Some(0.05), "one of twenty values is gone");
+
+    for name in [&ascending, &descending] {
+        advance_sequence(test_db.pool(), name).await?;
+    }
+    collector.collect(&pool).await?;
+    for name in [&ascending, &descending] {
+        assert_eq!(value(name), Some(1.0), "no value is left");
+        assert!(
+            advance_sequence(test_db.pool(), name).await.is_err(),
+            "a ratio of 1 means that nextval fails"
+        );
+    }
+
+    test_db.cleanup().await?;
+    pool.close().await;
+    Ok(())
+}
+
+/// A sequence that has not handed out a value yet shows no position in `pg_sequences`.
+/// It is measured from `start_value`, so one created close to its bound is not a `0`.
+#[tokio::test]
+async fn test_sequences_unused_sequence_is_measured_from_its_start_value() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let test_db = common::IsolatedTestDatabase::new("sequences_start").await?;
+    let high_start = next_sequence_name("high_start");
+    let low_start = next_sequence_name("low_start");
+    let restarted = next_sequence_name("restarted");
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} START 99 MAXVALUE 100",
+            qualified_sequence_name(&high_start)
+        ),
+    )
+    .await?;
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} INCREMENT -1 START -99 MINVALUE -100 MAXVALUE -1",
+            qualified_sequence_name(&low_start)
+        ),
+    )
+    .await?;
+    // Known limit: RESTART WITH keeps start_value, so the pending position is not
+    // visible until the first nextval.
+    create_sequence(test_db.pool(), &restarted, 100).await?;
+    advance_sequence(test_db.pool(), &restarted).await?;
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "ALTER SEQUENCE {} RESTART WITH 99",
+            qualified_sequence_name(&restarted)
+        ),
+    )
+    .await?;
+
+    let collector = SequencesCollector::with_min_ratio(0.0);
+    let registry = Registry::new();
+    collector.register_metrics(&registry)?;
+    let value = |name: &str| sequence_metric_value(&registry, test_db.database_name(), name);
+
+    collector.collect(&pool).await?;
+    assert_eq!(value(&high_start), Some(0.98), "two of 100 values are left");
+    assert_eq!(value(&low_start), Some(0.98), "two of 100 values are left");
+    assert_eq!(value(&restarted), Some(0.0));
+    assert_eq!(
+        unreadable_count(&registry, test_db.database_name()),
+        Some(0.0)
+    );
+
+    for name in [&high_start, &low_start, &restarted] {
+        advance_sequence(test_db.pool(), name).await?;
+    }
+    collector.collect(&pool).await?;
+    for name in [&high_start, &low_start, &restarted] {
+        assert_eq!(value(name), Some(0.99), "one of 100 values is left");
+    }
+
+    test_db.cleanup().await?;
+    pool.close().await;
+    Ok(())
+}

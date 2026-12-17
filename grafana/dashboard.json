@@ -11950,7 +11950,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "description": "The top 20 sequences by how much of their range they have consumed (last_value / max_value), across all monitored databases. Only sequences at or above --sequences.min-ratio (default 0.5) are exported, so a healthy young database shows nothing here - that is good. Each series is one sequence: green (under 70%) = fine, yellow (70-90%) = plan a migration, red (90% or more) = act now, the backing column is close to overflowing and INSERTs will start failing cluster-wide with 'nextval: reached maximum value of sequence'. The usual fix for an int4 (max about 2.1 billion) or int2 sequence is to migrate the owning column to bigint. Use the schemaname/sequencename/datname labels to find exactly which one to fix.",
+          "description": "The top 20 sequences by the share of their values they have handed out, across all monitored databases. For a default sequence that is last_value / max_value; descending sequences are measured towards min_value, and the values a larger increment skips do not count, so 100% means that the next nextval() fails. Only sequences at or above --sequences.min-ratio (default 0.5) are exported, so a healthy young database shows nothing here. Each series is one sequence: green (under 70%) = fine, yellow (70-90%) = plan a migration, red (90% or more) = act now, INSERTs that call nextval() on it are about to fail with 'nextval: reached maximum value of sequence'. The usual fix for an int4 (max about 2.1 billion) or int2 sequence is to migrate the owning column to bigint. Use the schemaname/sequencename/datname labels to find exactly which one to fix. A sequence created with CYCLE (label cycle=\"true\") wraps around at 100% instead of failing: its values repeat. An empty panel is only good news if 'Unreadable Sequences' is 0: a sequence the exporter role cannot read is not measured.",
           "fieldConfig": {
             "defaults": {
               "color": {
@@ -12009,7 +12009,7 @@
             "overrides": []
           },
           "gridPos": {
-            "h": 8,
+            "h": 9,
             "w": 18,
             "x": 0,
             "y": 181
@@ -12050,7 +12050,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "description": "The single fullest sequence in the cluster, as a fraction of its maximum value (last_value / max_value). At 100% the next INSERT that calls nextval() on it fails with 'nextval: reached maximum value of sequence' and writes to that table stop. Green (< 70%) = healthy; yellow (70-90%) = start planning; red (>= 90%) = migrate the backing column to a wider type (e.g. int4 -> bigint) now. Only sequences at or above --sequences.min-ratio (default 0.5) are exported, so an empty or low panel means nothing is near exhaustion, which is good.",
+          "description": "The fullest sequence in the cluster: the share of its values it has handed out (last_value / max_value for a default sequence). At 100% the next INSERT that calls nextval() on it fails with 'nextval: reached maximum value of sequence' and writes to that table stop, unless the sequence was created with CYCLE, in which case it wraps around and its values repeat. Green (< 70%) = healthy; yellow (70-90%) = start planning; red (>= 90%) = migrate the backing column to a wider type (e.g. int4 -> bigint) now. Only sequences at or above --sequences.min-ratio (default 0.5) are exported, so an empty or low panel means that nothing the exporter can read is near exhaustion; check 'Unreadable Sequences' for the ones it cannot read.",
           "fieldConfig": {
             "defaults": {
               "mappings": [],
@@ -12079,7 +12079,7 @@
             "overrides": []
           },
           "gridPos": {
-            "h": 4,
+            "h": 3,
             "w": 6,
             "x": 18,
             "y": 181
@@ -12117,7 +12117,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "description": "How many sequences have already consumed >= 90% of their range. Each one is close to hard-failing every INSERT that calls nextval() on it (cluster-wide 'reached maximum value of sequence' errors). 0 (green) = nothing critical; >= 1 (red) = act now: find the sequence in the 'Sequences by % Consumed' table to the left and either widen its column (int4 -> bigint) or, if it is safe to do so, reset it. This is the actionable companion to 'Max Sequence % Consumed'.",
+          "description": "How many sequences that fail at their bound have handed out >= 90% of their values. Each one is close to hard-failing every INSERT that calls nextval() on it ('reached maximum value of sequence'). 0 (green) = nothing critical among the sequences the exporter can read; >= 1 (red) = act now: find the sequence in 'Sequences by % Consumed' to the left and either widen its column (int4 -> bigint) or, if it is safe to do so, reset it. Sequences created with CYCLE are not counted here, because they wrap around instead of failing; they still appear in the graph. This is the actionable companion to 'Max Sequence % Consumed'.",
           "fieldConfig": {
             "defaults": {
               "mappings": [],
@@ -12142,10 +12142,10 @@
             "overrides": []
           },
           "gridPos": {
-            "h": 4,
+            "h": 3,
             "w": 6,
             "x": 18,
-            "y": 185
+            "y": 184
           },
           "id": 780017,
           "options": {
@@ -12168,11 +12168,74 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "count(pg_sequence_used_ratio{job=\"$job\", instance=\"$instance\", datname=~\"$database\"} >= 0.9) or vector(0)",
+              "expr": "count(pg_sequence_used_ratio{job=\"$job\", instance=\"$instance\", datname=~\"$database\", cycle=\"false\"} >= 0.9) or vector(0)",
               "refId": "A"
             }
           ],
           "title": "Sequences ≥ 90% Consumed",
+          "type": "stat"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "How many sequences the exporter role cannot read. They have no used ratio at all, so the other panels of this row say nothing about them, however full they are. 0 (green) = every sequence is measured. Above 0 (orange) = grant SELECT on the sequences to the exporter role and set default privileges for the role that creates them; pg_monitor does not include that. On a standby the number also includes unlogged sequences, which have no value there. See the sequences collector's README, 'Required privileges'.",
+          "fieldConfig": {
+            "defaults": {
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 1
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 3,
+            "w": 6,
+            "x": 18,
+            "y": 187
+          },
+          "id": 780043,
+          "options": {
+            "reduceOptions": {
+              "values": false,
+              "fields": "",
+              "calcs": [
+                "lastNotNull"
+              ]
+            },
+            "orientation": "auto",
+            "textMode": "value",
+            "colorMode": "value",
+            "graphMode": "none"
+          },
+          "pluginVersion": "10.0.0",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum(pg_sequences_unreadable{job=\"$job\", instance=\"$instance\", datname=~\"$database\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Unreadable Sequences",
           "type": "stat"
         }
       ],

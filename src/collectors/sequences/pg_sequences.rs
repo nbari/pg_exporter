@@ -17,47 +17,83 @@ const SEQUENCE_LABELS: [&str; 4] = ["schemaname", "sequencename", "datname", "cy
 
 /// Per-database `pg_sequences` query.
 ///
-/// `used_ratio` is the share of the sequence's range, `min_value..=max_value`, that lies
-/// at or behind `last_value` in the direction the sequence moves: counted from
-/// `min_value` when `increment_by` is positive and from `max_value` when it is negative.
-/// For the default ascending sequence (`min_value = 1`) that is `last_value / max_value`.
+/// `used_ratio` is the share of the values the sequence can hand out that are gone. A
+/// sequence hands out `total = (max_value - min_value) div |increment_by| + 1` values at
+/// most; `remaining` of them are still ahead of `last_value` in the direction the
+/// sequence moves, so `used_ratio = (total - remaining) / total`. It is `1` exactly when
+/// the next `nextval` fails (or wraps, with `CYCLE`). For the default ascending sequence
+/// (`min_value = 1`, `increment_by = 1`) it is `last_value / max_value`.
+///
 /// The arithmetic is `numeric` because the width of a `bigint` range does not fit in a
-/// `bigint`, and the divisor is guarded although `max_value >= min_value` always holds.
+/// `bigint`. `div()` is the exact integer quotient; `/` would round a quotient just below
+/// a whole number up to it. Both divisors are guarded, although `PostgreSQL` rejects a
+/// zero increment and `max_value >= min_value` always holds.
 ///
 /// `pg_sequences.last_value` is NULL in two different cases, and only one of them is a
 /// measurement:
 ///
-/// - the role may read the sequence and it has not been used yet: `used_ratio` is `0`;
+/// - the role may read the sequence and it has not handed out a value since it was
+///   created or restarted: the view does not show where it will start, so it is measured
+///   from `start_value`, which is `0` for a default sequence;
 /// - the role may not read it (neither `SELECT` nor `USAGE`), or the server cannot say
 ///   (an unlogged sequence on a standby): `used_ratio` is NULL, the value is unknown.
 ///
 /// The view does not expose the sequence's OID, so `pg_class` is joined by name to ask
-/// `has_sequence_privilege`. With an OID that function answers NULL, not an error, for a
-/// sequence dropped while the statement runs.
+/// `has_sequence_privilege`, which answers NULL, not an error, for an OID that is gone.
+/// The statement as a whole can still fail when a sequence is dropped while it runs
+/// (`pg_sequence_last_value` cannot open it); that database is then skipped for the scrape.
+///
+/// `last_value` is the live state of the sequence and the bounds come from the
+/// statement's catalog snapshot. An `ALTER SEQUENCE` that commits in between makes them
+/// disagree; the ratio then falls outside `0..=1` and `publish` leaves the sample out.
+/// `last_value` is read once per row: its function is volatile, so the planner does not
+/// flatten the view into this query.
 const PG_SEQUENCES_QUERY: &str = r"
     SELECT
         current_database() AS datname,
-        s.schemaname::text AS schemaname,
-        s.sequencename::text AS sequencename,
-        s.cycle AS cycle,
-        CASE
-            WHEN s.last_value IS NOT NULL AND s.increment_by > 0 THEN
-                ((s.last_value::numeric - s.min_value::numeric + 1)
-                 / NULLIF(s.max_value::numeric - s.min_value::numeric + 1, 0))::double precision
-            WHEN s.last_value IS NOT NULL THEN
-                ((s.max_value::numeric - s.last_value::numeric + 1)
-                 / NULLIF(s.max_value::numeric - s.min_value::numeric + 1, 0))::double precision
-            WHEN COALESCE(has_sequence_privilege(c.oid, 'SELECT,USAGE'), false)
-                 AND NOT (c.relpersistence = 'u' AND pg_is_in_recovery()) THEN
-                0.0::double precision
-        END AS used_ratio
-    FROM pg_catalog.pg_sequences s
-    LEFT JOIN pg_catalog.pg_namespace n
-           ON n.nspname = s.schemaname
-    LEFT JOIN pg_catalog.pg_class c
-           ON c.relnamespace = n.oid
-          AND c.relname = s.sequencename
-          AND c.relkind = 'S'
+        counted.schemaname,
+        counted.sequencename,
+        counted.cycle,
+        ((counted.total - counted.remaining) / NULLIF(counted.total, 0))::double precision
+            AS used_ratio
+    FROM (
+        SELECT
+            seq.schemaname,
+            seq.sequencename,
+            seq.cycle,
+            div(seq.seq_max - seq.seq_min, seq.step) + 1 AS total,
+            CASE
+                WHEN seq.seq_last IS NOT NULL AND seq.ascending THEN
+                    div(seq.seq_max - seq.seq_last, seq.step)
+                WHEN seq.seq_last IS NOT NULL THEN
+                    div(seq.seq_last - seq.seq_min, seq.step)
+                WHEN seq.readable AND seq.ascending THEN
+                    div(seq.seq_max - seq.seq_start, seq.step) + 1
+                WHEN seq.readable THEN
+                    div(seq.seq_start - seq.seq_min, seq.step) + 1
+            END AS remaining
+        FROM (
+            SELECT
+                s.schemaname::text AS schemaname,
+                s.sequencename::text AS sequencename,
+                s.cycle AS cycle,
+                s.min_value::numeric AS seq_min,
+                s.max_value::numeric AS seq_max,
+                s.start_value::numeric AS seq_start,
+                s.last_value::numeric AS seq_last,
+                s.increment_by > 0 AS ascending,
+                NULLIF(abs(s.increment_by::numeric), 0) AS step,
+                COALESCE(has_sequence_privilege(c.oid, 'SELECT,USAGE'), false)
+                    AND NOT (c.relpersistence = 'u' AND pg_is_in_recovery()) AS readable
+            FROM pg_catalog.pg_sequences s
+            LEFT JOIN pg_catalog.pg_namespace n
+                   ON n.nspname = s.schemaname
+            LEFT JOIN pg_catalog.pg_class c
+                   ON c.relnamespace = n.oid
+                  AND c.relname = s.sequencename
+                  AND c.relkind = 'S'
+        ) seq
+    ) counted
     ";
 
 /// One database's samples, or `None` when the database was skipped.
@@ -107,7 +143,7 @@ impl PgSequencesCollector {
             used_ratio: GaugeVec::new(
                 Opts::new(
                     "pg_sequence_used_ratio",
-                    "Share of the sequence's range (min_value..max_value) consumed in its direction of travel, by schema, sequence, and database; cycle says whether it wraps instead of failing",
+                    "Share of the values the sequence can hand out that are gone (1 = the next nextval fails), by schema, sequence, and database; cycle says whether it wraps instead of failing",
                 ),
                 &SEQUENCE_LABELS,
             )
@@ -137,17 +173,16 @@ impl PgSequencesCollector {
         self.unreadable.reset();
     }
 
-    fn sample_from_row(row: &PgRow) -> SequenceSample {
-        SequenceSample {
-            datname: row.try_get("datname").unwrap_or_default(),
-            schemaname: row.try_get("schemaname").unwrap_or_default(),
-            sequencename: row.try_get("sequencename").unwrap_or_default(),
-            cycle: row.try_get("cycle").unwrap_or(false),
-            // A value that cannot be decoded is unknown, not zero.
-            used_ratio: row
-                .try_get::<Option<f64>, _>("used_ratio")
-                .unwrap_or(None),
-        }
+    /// A column that cannot be decoded fails the database's sample: a guessed label or
+    /// ratio would be published as if it were data.
+    fn sample_from_row(row: &PgRow) -> Result<SequenceSample, sqlx::Error> {
+        Ok(SequenceSample {
+            datname: row.try_get("datname")?,
+            schemaname: row.try_get("schemaname")?,
+            sequencename: row.try_get("sequencename")?,
+            cycle: row.try_get("cycle")?,
+            used_ratio: row.try_get("used_ratio")?,
+        })
     }
 
     /// Publishes one database's samples: the ratio of every readable sequence at or
@@ -161,6 +196,17 @@ impl PgSequencesCollector {
                 unreadable = unreadable.saturating_add(1);
                 continue;
             };
+            // The value and the bounds were read at different moments; see the query.
+            if !(0.0..=1.0).contains(&used_ratio) {
+                debug!(
+                    datname = %sample.datname,
+                    schemaname = %sample.schemaname,
+                    sequencename = %sample.sequencename,
+                    used_ratio,
+                    "pg_sequences: value and bounds disagree, sequence left out of this scrape"
+                );
+                continue;
+            }
             if used_ratio < self.min_ratio {
                 continue;
             }
@@ -300,7 +346,10 @@ impl Collector for PgSequencesCollector {
                     let samples = rows_res?
                         .iter()
                         .map(Self::sample_from_row)
-                        .collect::<Vec<_>>();
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| {
+                            anyhow!("pg_sequences: cannot decode a row of {datname}: {e}")
+                        })?;
                     Ok(Some((datname, samples)))
                 });
                 tasks.spawn(task.instrument(Span::current()));
@@ -381,17 +430,46 @@ mod tests {
     fn query_reads_pg_sequences_with_safe_ratio() {
         assert!(PG_SEQUENCES_QUERY.contains("FROM pg_catalog.pg_sequences s"));
         assert!(PG_SEQUENCES_QUERY.contains("current_database() AS datname"));
-        // Both directions, with a guarded divisor and an explicit result type.
-        assert!(PG_SEQUENCES_QUERY.contains("s.increment_by > 0"));
-        assert_eq!(
-            PG_SEQUENCES_QUERY
-                .matches("NULLIF(s.max_value::numeric - s.min_value::numeric + 1, 0))::double precision")
-                .count(),
-            2
-        );
-        // A NULL last_value is only a zero for a sequence the role may read.
+        // Guarded divisors, exact integer quotients, and an explicit result type.
+        assert!(PG_SEQUENCES_QUERY.contains("NULLIF(abs(s.increment_by::numeric), 0) AS step"));
+        assert!(PG_SEQUENCES_QUERY.contains("/ NULLIF(counted.total, 0))::double precision"));
+        assert_eq!(PG_SEQUENCES_QUERY.matches(" / ").count(), 1);
+        assert_eq!(PG_SEQUENCES_QUERY.matches("div(").count(), 5);
+        // A NULL last_value is only measured for a sequence the role may read.
         assert!(!PG_SEQUENCES_QUERY.contains("COALESCE(s.last_value"));
         assert!(PG_SEQUENCES_QUERY.contains("has_sequence_privilege(c.oid, 'SELECT,USAGE')"));
+    }
+
+    #[test]
+    fn a_ratio_outside_the_range_is_left_out_and_not_called_unreadable() -> Result<()> {
+        let registry = Registry::new();
+        let collector = PgSequencesCollector::with_min_ratio(0.0);
+        collector.register_metrics(&registry)?;
+
+        // What an ALTER SEQUENCE committing during the statement produces: a live value
+        // measured against bounds that no longer apply.
+        collector.publish(
+            "db",
+            &[
+                sample("above", false, Some(1.4)),
+                sample("below", false, Some(-0.2)),
+                sample("undefined", false, Some(f64::NAN)),
+                sample("full", false, Some(1.0)),
+                sample("empty", false, Some(0.0)),
+            ],
+        );
+
+        let ratio = |name| gauge(&registry, "pg_sequence_used_ratio", ("sequencename", name));
+        assert_eq!(ratio("above"), None);
+        assert_eq!(ratio("below"), None);
+        assert_eq!(ratio("undefined"), None);
+        assert_eq!(ratio("full"), Some(1.0));
+        assert_eq!(ratio("empty"), Some(0.0));
+        assert_eq!(
+            gauge(&registry, "pg_sequences_unreadable", ("datname", "db")),
+            Some(0.0)
+        );
+        Ok(())
     }
 
     fn sample(name: &str, cycle: bool, used_ratio: Option<f64>) -> SequenceSample {

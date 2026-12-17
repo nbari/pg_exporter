@@ -27,10 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `pg_sequence_used_ratio` has a new `cycle` label (`true` for a sequence that wraps
-  around instead of failing), and its value is now the consumed share of the
-  `min_value`..`max_value` range in the sequence's direction. For a default ascending
-  sequence that is still `last_value / max_value`.
+  around instead of failing), and its value is now the share of the values the sequence
+  can hand out that are gone, counted in the sequence's direction and in steps of its
+  increment: `1` means that the next `nextval` fails. For a default ascending sequence
+  that is still `last_value / max_value`. A sequence that has not handed out a value yet
+  is measured from its `start_value`.
   [#54](https://github.com/nbari/pg_exporter/issues/54)
+- The Grafana **Sequence Exhaustion** row has an "Unreadable Sequences" panel, its
+  "Sequences ≥ 90% Consumed" panel no longer counts sequences that wrap around, and the
+  descriptions say what the ratio measures.
 - Update dependencies, including `tokio` to 1.54.2, `tracing` to 0.1.45, `jiff` to 1.1.1,
   `tonic` to 0.14.11, and `testcontainers` to 0.29.
 

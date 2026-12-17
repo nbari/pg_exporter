@@ -12,19 +12,39 @@ pg_sequence_used_ratio{schemaname,sequencename,datname,cycle}
 pg_sequences_unreadable{datname}
 ```
 
-`pg_sequence_used_ratio` is the share of the sequence's range, `min_value` to
-`max_value`, that lies at or behind `last_value` in the direction the sequence moves:
+`pg_sequence_used_ratio` is the share of the values the sequence can hand out that are
+gone. A sequence hands out at most `(max_value - min_value) div |increment_by| + 1`
+values; the ratio is `1` minus the share of them still ahead of `last_value` in the
+direction the sequence moves. It is `1` exactly when the next `nextval` fails.
 
-- ascending (`increment_by > 0`): `(last_value - min_value + 1) / (max_value - min_value + 1)`.
+- ascending, `increment_by = 1`: `(last_value - min_value + 1) / (max_value - min_value + 1)`.
   With the default `min_value = 1` that is `last_value / max_value`.
-- descending (`increment_by < 0`): `(max_value - last_value + 1) / (max_value - min_value + 1)`,
-  so it approaches `1` as the sequence approaches `min_value`.
+- descending (`increment_by < 0`): the mirror image, approaching `1` as the sequence
+  approaches `min_value`.
+- larger increments: the values the increment skips do not count. A sequence with
+  `INCREMENT 60` in `1..100` hands out `1` and `61` and then fails; it reports `0.5` and
+  then `1`, not 61 %.
 
 The range is the one in `pg_sequences`, not the one the sequence started from: a sequence
 created with `START 2000000000` on an `integer` range reports 93 %, because that is how
-close it is to failing. A sequence that has not been used yet and that the role may read
-reports `0`. Series are reset each scrape, so sequences that drop below the threshold
-disappear.
+close it is to failing. Series are reset each scrape, so sequences that drop below the
+threshold disappear.
+
+What the ratio cannot show:
+
+- `last_value` is what `PostgreSQL` has written for the sequence, and with `CACHE n` that
+  is the end of the block a session reserved. A sequence with `CACHE 100` in `1..100`
+  reports `1` after its first `nextval`. That is accurate for exhaustion: values a session
+  cached and did not use are lost when it disconnects.
+- A sequence that has not handed out a value since it was created or restarted shows no
+  position in `pg_sequences`. It is measured from its `start_value`: `0` for a default
+  sequence, 98 % for `START 99 MAXVALUE 100`. After `ALTER SEQUENCE ... RESTART WITH n` or
+  `setval(seq, n, false)` the pending position `n` is not visible, and the ratio is
+  right from the first `nextval` on.
+- An `ALTER SEQUENCE` that changes the bounds while a scrape reads the sequence can leave
+  that sequence out of that one scrape; the next one has it again.
+- A sequence dropped while a scrape reads its database makes the query fail for that
+  database; the collector logs it and the database has no series until the next scrape.
 
 `cycle` is `true` for a sequence created with `CYCLE`. It wraps around at its bound
 instead of failing, so `nextval` keeps working, but values repeat. Add `cycle="false"`
@@ -57,7 +77,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public
 and default privileges are not inherited through role membership. A sequence the
 application owner creates later, including the one behind a new `serial` or identity
 column, would then stay unreadable. Repeat the statement for every role that creates
-sequences. Only that role, a member of it, or a superuser can run it.
+sequences. Run it as that role, as a role that has its privileges (a member that
+inherits them, or any member after `SET ROLE app_owner`), or as a superuser.
 
 Both statements cover one schema. Repeat them for other schemas; for the default
 privileges you can also leave out `IN SCHEMA` to cover every schema of the database.
@@ -70,21 +91,30 @@ SELECT count(*) FILTER (WHERE last_value IS NULL) AS unreadable, count(*) AS tot
 FROM pg_sequences;
 ```
 
-A sequence that has never been used also shows `NULL` there, so that count can be higher
-than `pg_sequences_unreadable`, which only counts sequences the role has neither `SELECT`
+A sequence that has not handed out a value since it was created or restarted also shows
+`NULL` there, so that count can be higher than `pg_sequences_unreadable`, which only counts sequences the role has neither `SELECT`
 nor `USAGE` on (and, on a standby, unlogged sequences, whose value does not exist there).
 
 ## Lock usage in databases with many sequences
 
 `pg_sequences` reads each sequence's value through `pg_sequence_last_value()`, which
 takes a `RowExclusiveLock` on that sequence and holds it until the statement ends. One
-scrape of a database therefore holds one lock per sequence at the same time, whether or
-not the role can read the value. The shared lock table has about
+scrape of a database therefore holds one lock per sequence at the same time. Which
+sequences depends on the server version:
+
+- `PostgreSQL` 18 and later: every sequence, whether or not the role can read it. The
+  privilege check is inside the function, after it opened the sequence.
+- `PostgreSQL` 17 and earlier: only the sequences the role has `SELECT` or `USAGE` on.
+  The view checks the privilege first and does not call the function for the others.
+
+The shared lock table has about
 `max_locks_per_transaction * (max_connections + max_prepared_transactions)` entries for
-all sessions together. On a default server (`64 * 100`), a database with 12,000 sequences
-was collected without error and one with 20,000 failed with `out of shared memory`; the
-collector then logs the error and skips that database. Close to the limit the query also
-competes with application sessions for lock table entries.
+all sessions together. With `max_locks_per_transaction = 64` and `max_connections = 100`,
+a database with 12,000 sequences was collected without error and one with 20,000 failed
+with `out of shared memory`; the collector then logs the error and skips that database.
+Close to the limit the query also competes with application sessions for lock table
+entries. The default of `max_locks_per_transaction` is 64 up to `PostgreSQL` 17 and 128
+in `PostgreSQL` 19; `SHOW max_locks_per_transaction` tells what a server uses.
 
 Before enabling the collector on a database with thousands of sequences (typically
 schema-per-tenant designs), raise `max_locks_per_transaction` or list the database in
@@ -101,12 +131,14 @@ schema-per-tenant designs), raise `max_locks_per_transaction` or list the databa
 pg_sequence_used_ratio{cycle="false"} > 0.75
 ```
 
-This alert warns when a sequence that fails at its bound has consumed more than 75% of
-its range. Drop the `cycle` matcher to include sequences that wrap around.
+This alert warns when a sequence that fails at its bound has handed out more than 75% of
+its values. Drop the `cycle` matcher to include sequences that wrap around.
 
 ```promql
 pg_sequences_unreadable > 0
 ```
 
-This alert warns when the exporter cannot read some sequences of a database, which is a
-missing grant: those sequences are not measured at all.
+This alert warns when the exporter cannot read some sequences of a database: those
+sequences are not measured at all. On a primary that is a missing grant. On a standby
+the count also includes unlogged sequences, which have no value there whatever the
+grants are; alert on the primary, or expect that number.

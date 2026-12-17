@@ -403,8 +403,8 @@ to reduce `pg_stat_statements` cardinality and scrape cost:
 The `statements` collector defaults to `--statements.top-n 25` if not specified. You can also use
 `PG_EXPORTER_STATEMENTS_TOP_N`.
 
-The `sequences` collector defaults to `--sequences.min-ratio 0.5` (export only sequences whose
-`last_value / max_value` is at least this ratio). You can also use `PG_EXPORTER_SEQUENCES_MIN_RATIO`.
+The `sequences` collector defaults to `--sequences.min-ratio 0.5` (export only sequences that
+have handed out at least this share of their values; `last_value / max_value` for a default sequence). You can also use `PG_EXPORTER_SEQUENCES_MIN_RATIO`.
 
 The `system` collector emits node_exporter-style per-core CPU counters
 (`pg_system_cpu_seconds_total{cpu,mode}`); aggregate host utilization is derived in PromQL
