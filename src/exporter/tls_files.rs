@@ -243,7 +243,9 @@ impl Watcher {
             Step::Unchanged => self.problem = None,
             Step::Renewed(options) => {
                 // One value for both, so the pool and the per-database connections share
-                // the connector that the verifying connection built.
+                // one connector. It is the one the verifying connection built, except
+                // with `prefer`: that connection used `require`, and `SQLx` builds the
+                // connector again from the same bytes on the first TLS connection.
                 replace_base_connect_options((*options).clone());
                 pool.set_connect_options(*options);
                 self.problem = None;
@@ -299,8 +301,10 @@ impl Watcher {
             Ok(candidate) => candidate,
             Err(error) => return Step::Kept(format!("{error:#}")),
         };
-        // The clone shares the candidate's connector cache: the connector this
-        // connection builds is the one the candidate carries afterwards.
+        // The clone shares the candidate's connector cache, so the connector this
+        // connection builds is the one the candidate carries afterwards. With `prefer`
+        // the verifier changes the mode, which gives it a cache of its own; the
+        // candidate still holds the verified bytes and reads no file.
         if let Err(error) = verify(candidate.clone()).await {
             return Step::Kept(format!("they could not be verified: {error:#}"));
         }
