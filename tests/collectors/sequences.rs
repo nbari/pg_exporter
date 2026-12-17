@@ -191,3 +191,245 @@ async fn test_sequences_used_ratio_type_conversion_is_finite() -> Result<()> {
     pool.close().await;
     Ok(())
 }
+
+async fn execute_ddl(pool: &sqlx::PgPool, statement: String) -> Result<()> {
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn sequence_metric_label(
+    registry: &Registry,
+    database_name: &str,
+    sequence_name: &str,
+    label: &str,
+) -> Option<String> {
+    registry
+        .gather()
+        .iter()
+        .filter(|family| family.name() == "pg_sequence_used_ratio")
+        .flat_map(prometheus::proto::MetricFamily::get_metric)
+        .find(|metric| {
+            metric_has_label(metric, "sequencename", sequence_name)
+                && metric_has_label(metric, "datname", database_name)
+        })
+        .and_then(|metric| {
+            metric
+                .get_label()
+                .iter()
+                .find(|l| l.name() == label)
+                .map(|l| l.value().to_string())
+        })
+}
+
+fn unreadable_count(registry: &Registry, database_name: &str) -> Option<f64> {
+    registry
+        .gather()
+        .iter()
+        .filter(|family| family.name() == "pg_sequences_unreadable")
+        .flat_map(prometheus::proto::MetricFamily::get_metric)
+        .find(|metric| metric_has_label(metric, "datname", database_name))
+        .map(|metric| metric.get_gauge().value())
+}
+
+/// Issue #54: a descending sequence moves from `max_value` towards `min_value`, and its
+/// default `max_value` is `-1`. Measured against `max_value > 0` it was always `0`.
+#[tokio::test]
+async fn test_sequences_descending_sequence_is_measured_towards_min_value() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let test_db = common::IsolatedTestDatabase::new("sequences_desc").await?;
+    let bounded = next_sequence_name("desc_bounded");
+    let default_range = next_sequence_name("desc_default");
+    let fresh = next_sequence_name("desc_fresh");
+
+    // 100 values, -1 down to -100; at -90 it has consumed 90 of them.
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} INCREMENT BY -1 MINVALUE -100 MAXVALUE -1",
+            qualified_sequence_name(&bounded)
+        ),
+    )
+    .await?;
+    // The default descending bigint range, eight steps away from its end.
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} INCREMENT BY -1",
+            qualified_sequence_name(&default_range)
+        ),
+    )
+    .await?;
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} INCREMENT BY -1",
+            qualified_sequence_name(&fresh)
+        ),
+    )
+    .await?;
+    sqlx::query("SELECT setval($1::regclass, -90), setval($2::regclass, -9223372036854775800)")
+        .bind(qualified_sequence_name(&bounded))
+        .bind(qualified_sequence_name(&default_range))
+        .execute(test_db.pool())
+        .await?;
+    // One step from the top of the default range is still (almost) nothing.
+    sqlx::query("SELECT nextval($1::regclass)")
+        .bind(qualified_sequence_name(&fresh))
+        .execute(test_db.pool())
+        .await?;
+
+    let registry = Registry::new();
+    let collector = SequencesCollector::with_min_ratio(0.0);
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+
+    let value = |name: &str| sequence_metric_value(&registry, test_db.database_name(), name);
+    let bounded_ratio = value(&bounded).unwrap_or(-1.0);
+    assert!(
+        (bounded_ratio - 0.9).abs() < 0.000_001,
+        "90 of 100 descending values are used, got {bounded_ratio}"
+    );
+    let default_ratio = value(&default_range).unwrap_or(-1.0);
+    assert!(
+        default_ratio > 0.999_999 && default_ratio <= 1.0,
+        "a descending sequence next to min_value is nearly exhausted, got {default_ratio}"
+    );
+    let fresh_ratio = value(&fresh).unwrap_or(-1.0);
+    assert!(
+        (0.0..0.000_001).contains(&fresh_ratio),
+        "a descending sequence at its first value has used almost nothing, got {fresh_ratio}"
+    );
+
+    test_db.cleanup().await?;
+    pool.close().await;
+    Ok(())
+}
+
+/// The ratio is a position inside `min_value..=max_value`, so a range that starts below
+/// zero is measured from its own lower bound, and the width of a full `bigint` range
+/// must not overflow the arithmetic.
+#[tokio::test]
+async fn test_sequences_ratio_uses_both_bounds_without_overflow() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let test_db = common::IsolatedTestDatabase::new("sequences_bounds").await?;
+    let negative_start = next_sequence_name("negative_start");
+    let full_range = next_sequence_name("full_range");
+
+    // 200 values, -100 up to 99; at -1 it has consumed 100 of them.
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} MINVALUE -100 MAXVALUE 99",
+            qualified_sequence_name(&negative_start)
+        ),
+    )
+    .await?;
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} MINVALUE -9223372036854775808 MAXVALUE 9223372036854775807",
+            qualified_sequence_name(&full_range)
+        ),
+    )
+    .await?;
+    sqlx::query("SELECT setval($1::regclass, -1), setval($2::regclass, 9223372036854775807)")
+        .bind(qualified_sequence_name(&negative_start))
+        .bind(qualified_sequence_name(&full_range))
+        .execute(test_db.pool())
+        .await?;
+
+    let registry = Registry::new();
+    let collector = SequencesCollector::with_min_ratio(0.0);
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+
+    let value = |name: &str| sequence_metric_value(&registry, test_db.database_name(), name);
+    let negative_ratio = value(&negative_start).unwrap_or(-1.0);
+    assert!(
+        (negative_ratio - 0.5).abs() < 0.000_001,
+        "100 of 200 values are used, got {negative_ratio}"
+    );
+    assert_eq!(
+        value(&full_range),
+        Some(1.0),
+        "a full bigint range at its last value is exhausted"
+    );
+
+    test_db.cleanup().await?;
+    pool.close().await;
+    Ok(())
+}
+
+/// A sequence the role may read and that was never used is a real `0`; the role here is
+/// a superuser, so nothing is unreadable and the database reports a count of zero.
+#[tokio::test]
+async fn test_sequences_never_used_readable_sequence_is_zero() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let test_db = common::IsolatedTestDatabase::new("sequences_unused").await?;
+    let sequence_name = next_sequence_name("unused");
+    create_sequence(test_db.pool(), &sequence_name, 10).await?;
+
+    let registry = Registry::new();
+    let collector = SequencesCollector::with_min_ratio(0.0);
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+
+    assert_eq!(
+        sequence_metric_value(&registry, test_db.database_name(), &sequence_name),
+        Some(0.0),
+        "a readable sequence that was never used has consumed nothing"
+    );
+    assert_eq!(
+        unreadable_count(&registry, test_db.database_name()),
+        Some(0.0),
+        "every sampled database reports how many sequences it could not read"
+    );
+
+    test_db.cleanup().await?;
+    pool.close().await;
+    Ok(())
+}
+
+/// A `CYCLE` sequence wraps at its bound instead of failing, so alerts need to tell the
+/// two apart.
+#[tokio::test]
+async fn test_sequences_cycle_label_tells_wrapping_sequences_apart() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let test_db = common::IsolatedTestDatabase::new("sequences_cycle").await?;
+    let wrapping = next_sequence_name("wrapping");
+    let failing = next_sequence_name("failing");
+    execute_ddl(
+        test_db.pool(),
+        format!(
+            "CREATE SEQUENCE {} MAXVALUE 4 CYCLE",
+            qualified_sequence_name(&wrapping)
+        ),
+    )
+    .await?;
+    create_sequence(test_db.pool(), &failing, 4).await?;
+    for name in [&wrapping, &failing] {
+        advance_sequence(test_db.pool(), name).await?;
+        advance_sequence(test_db.pool(), name).await?;
+        advance_sequence(test_db.pool(), name).await?;
+    }
+
+    let registry = Registry::new();
+    let collector = SequencesCollector::new();
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+
+    let label =
+        |name: &str| sequence_metric_label(&registry, test_db.database_name(), name, "cycle");
+    assert_eq!(label(&wrapping).as_deref(), Some("true"));
+    assert_eq!(label(&failing).as_deref(), Some("false"));
+    assert_eq!(
+        sequence_metric_value(&registry, test_db.database_name(), &wrapping),
+        Some(0.75)
+    );
+
+    test_db.cleanup().await?;
+    pool.close().await;
+    Ok(())
+}

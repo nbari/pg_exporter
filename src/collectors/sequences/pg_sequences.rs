@@ -5,49 +5,85 @@ use crate::collectors::util::{
 use crate::collectors::{Collected, Collector, all_databases_failed};
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
-use prometheus::{GaugeVec, Opts, Registry};
+use prometheus::{GaugeVec, IntGaugeVec, Opts, Registry};
+use std::collections::BTreeMap;
 use sqlx::{PgPool, Row, postgres::PgRow};
 use tokio::task::JoinSet;
 use tracing::{Span, debug, error, info_span, instrument};
 use tracing_futures::Instrument as _;
 
 const DEFAULT_MIN_RATIO: f64 = 0.5;
-const SEQUENCE_LABELS: [&str; 3] = ["schemaname", "sequencename", "datname"];
+const SEQUENCE_LABELS: [&str; 4] = ["schemaname", "sequencename", "datname", "cycle"];
 
 /// Per-database `pg_sequences` query.
 ///
-/// `last_value` is NULL until a sequence is first used, and `max_value` is
-/// guarded before division so malformed or unexpected sequence metadata cannot
-/// produce a divide-by-zero error.
+/// `used_ratio` is the share of the sequence's range, `min_value..=max_value`, that lies
+/// at or behind `last_value` in the direction the sequence moves: counted from
+/// `min_value` when `increment_by` is positive and from `max_value` when it is negative.
+/// For the default ascending sequence (`min_value = 1`) that is `last_value / max_value`.
+/// The arithmetic is `numeric` because the width of a `bigint` range does not fit in a
+/// `bigint`, and the divisor is guarded although `max_value >= min_value` always holds.
+///
+/// `pg_sequences.last_value` is NULL in two different cases, and only one of them is a
+/// measurement:
+///
+/// - the role may read the sequence and it has not been used yet: `used_ratio` is `0`;
+/// - the role may not read it (neither `SELECT` nor `USAGE`), or the server cannot say
+///   (an unlogged sequence on a standby): `used_ratio` is NULL, the value is unknown.
+///
+/// The view does not expose the sequence's OID, so `pg_class` is joined by name to ask
+/// `has_sequence_privilege`. With an OID that function answers NULL, not an error, for a
+/// sequence dropped while the statement runs.
 const PG_SEQUENCES_QUERY: &str = r"
     SELECT
         current_database() AS datname,
-        schemaname,
-        sequencename,
-        CASE WHEN max_value > 0
-             THEN COALESCE(last_value, 0)::double precision / max_value::double precision
-             ELSE 0.0
+        s.schemaname::text AS schemaname,
+        s.sequencename::text AS sequencename,
+        s.cycle AS cycle,
+        CASE
+            WHEN s.last_value IS NOT NULL AND s.increment_by > 0 THEN
+                ((s.last_value::numeric - s.min_value::numeric + 1)
+                 / NULLIF(s.max_value::numeric - s.min_value::numeric + 1, 0))::double precision
+            WHEN s.last_value IS NOT NULL THEN
+                ((s.max_value::numeric - s.last_value::numeric + 1)
+                 / NULLIF(s.max_value::numeric - s.min_value::numeric + 1, 0))::double precision
+            WHEN COALESCE(has_sequence_privilege(c.oid, 'SELECT,USAGE'), false)
+                 AND NOT (c.relpersistence = 'u' AND pg_is_in_recovery()) THEN
+                0.0::double precision
         END AS used_ratio
-    FROM pg_sequences
+    FROM pg_catalog.pg_sequences s
+    LEFT JOIN pg_catalog.pg_namespace n
+           ON n.nspname = s.schemaname
+    LEFT JOIN pg_catalog.pg_class c
+           ON c.relnamespace = n.oid
+          AND c.relname = s.sequencename
+          AND c.relkind = 'S'
     ";
+
+/// One database's samples, or `None` when the database was skipped.
+type DatabaseSamples = Option<(String, Vec<SequenceSample>)>;
 
 #[derive(Clone, Debug)]
 struct SequenceSample {
     datname: String,
     schemaname: String,
     sequencename: String,
-    used_ratio: f64,
+    cycle: bool,
+    /// `None` when the exporter cannot read the sequence's value.
+    used_ratio: Option<f64>,
 }
 
 /// Collector for sequence exhaustion from `pg_sequences`.
 ///
-/// Emits `pg_sequence_used_ratio{schemaname,sequencename,datname}` only when a
-/// sequence has reached the configured minimum used ratio. The collector fans
-/// out across all connectable, non-excluded `PostgreSQL` databases because
-/// `pg_sequences` is a per-database view.
+/// Emits `pg_sequence_used_ratio{schemaname,sequencename,datname,cycle}` only when a
+/// sequence has reached the configured minimum used ratio, and
+/// `pg_sequences_unreadable{datname}` with the number of sequences whose value the
+/// exporter role cannot read. The collector fans out across all connectable,
+/// non-excluded `PostgreSQL` databases because `pg_sequences` is a per-database view.
 #[derive(Clone)]
 pub struct PgSequencesCollector {
     used_ratio: GaugeVec,
+    unreadable: IntGaugeVec,
     min_ratio: f64,
 }
 
@@ -71,11 +107,19 @@ impl PgSequencesCollector {
             used_ratio: GaugeVec::new(
                 Opts::new(
                     "pg_sequence_used_ratio",
-                    "Current sequence last_value divided by max_value, by schema, sequence, and database",
+                    "Share of the sequence's range (min_value..max_value) consumed in its direction of travel, by schema, sequence, and database; cycle says whether it wraps instead of failing",
                 ),
                 &SEQUENCE_LABELS,
             )
             .expect("Failed to create pg_sequence_used_ratio"),
+            unreadable: IntGaugeVec::new(
+                Opts::new(
+                    "pg_sequences_unreadable",
+                    "Sequences whose current value the exporter role cannot read, by database; they have no pg_sequence_used_ratio",
+                ),
+                &["datname"],
+            )
+            .expect("Failed to create pg_sequences_unreadable"),
             min_ratio: DEFAULT_MIN_RATIO,
         }
     }
@@ -90,6 +134,7 @@ impl PgSequencesCollector {
 
     fn reset_all(&self) {
         self.used_ratio.reset();
+        self.unreadable.reset();
     }
 
     fn sample_from_row(row: &PgRow) -> SequenceSample {
@@ -97,7 +142,52 @@ impl PgSequencesCollector {
             datname: row.try_get("datname").unwrap_or_default(),
             schemaname: row.try_get("schemaname").unwrap_or_default(),
             sequencename: row.try_get("sequencename").unwrap_or_default(),
-            used_ratio: row.try_get("used_ratio").unwrap_or(0.0),
+            cycle: row.try_get("cycle").unwrap_or(false),
+            // A value that cannot be decoded is unknown, not zero.
+            used_ratio: row
+                .try_get::<Option<f64>, _>("used_ratio")
+                .unwrap_or(None),
+        }
+    }
+
+    /// Publishes one database's samples: the ratio of every readable sequence at or
+    /// above the threshold, and the count of the unreadable ones. The count is set for
+    /// every sampled database, `0` included, so that "nothing is unreadable" and "the
+    /// database was not sampled" stay distinguishable.
+    fn publish(&self, datname: &str, samples: &[SequenceSample]) {
+        let mut unreadable: i64 = 0;
+        for sample in samples {
+            let Some(used_ratio) = sample.used_ratio else {
+                unreadable = unreadable.saturating_add(1);
+                continue;
+            };
+            if used_ratio < self.min_ratio {
+                continue;
+            }
+            let labels = [
+                sample.schemaname.as_str(),
+                sample.sequencename.as_str(),
+                sample.datname.as_str(),
+                if sample.cycle { "true" } else { "false" },
+            ];
+            self.used_ratio.with_label_values(&labels).set(used_ratio);
+
+            debug!(
+                datname = %sample.datname,
+                schemaname = %sample.schemaname,
+                sequencename = %sample.sequencename,
+                used_ratio,
+                "updated pg_sequence_used_ratio metric"
+            );
+        }
+
+        self.unreadable.with_label_values(&[datname]).set(unreadable);
+        if unreadable > 0 {
+            debug!(
+                datname = %datname,
+                unreadable,
+                "pg_sequences: sequences the role cannot read have no used ratio; grant SELECT on them"
+            );
         }
     }
 }
@@ -115,6 +205,7 @@ impl Collector for PgSequencesCollector {
     )]
     fn register_metrics(&self, registry: &Registry) -> Result<()> {
         registry.register(Box::new(self.used_ratio.clone()))?;
+        registry.register(Box::new(self.unreadable.clone()))?;
         Ok(())
     }
 
@@ -152,7 +243,7 @@ impl Collector for PgSequencesCollector {
 
             let shared_pool = pool.clone();
             let default_db = get_default_database().map(std::string::ToString::to_string);
-            let mut tasks: JoinSet<Result<Option<Vec<SequenceSample>>>> = JoinSet::new();
+            let mut tasks: JoinSet<Result<DatabaseSamples>> = JoinSet::new();
 
             let mut num_dbs = dbs.len();
             for datname in dbs {
@@ -206,20 +297,23 @@ impl Collector for PgSequencesCollector {
                         }
                     };
 
-                    Ok(Some(rows_res?
+                    let samples = rows_res?
                         .iter()
                         .map(Self::sample_from_row)
-                        .collect::<Vec<_>>()))
+                        .collect::<Vec<_>>();
+                    Ok(Some((datname, samples)))
                 });
                 tasks.spawn(task.instrument(Span::current()));
             }
 
-            let mut all_samples = Vec::new();
+            let mut all_samples: BTreeMap<String, Vec<SequenceSample>> = BTreeMap::new();
             let mut failures = Vec::new();
             let mut failed_db_count = 0;
             while let Some(joined) = tasks.join_next().await {
                 match joined {
-                    Ok(Ok(Some(samples))) => all_samples.extend(samples),
+                    Ok(Ok(Some((datname, samples)))) => {
+                        all_samples.insert(datname, samples);
+                    }
                     Ok(Ok(None)) => num_dbs -= 1,
                     Ok(Err(e)) => {
                         error!(error=?e, "pg_sequences: task returned error");
@@ -251,25 +345,8 @@ impl Collector for PgSequencesCollector {
 
             self.reset_all();
 
-            for sample in &all_samples {
-                if sample.used_ratio >= self.min_ratio {
-                    let labels = [
-                        sample.schemaname.as_str(),
-                        sample.sequencename.as_str(),
-                        sample.datname.as_str(),
-                    ];
-                    self.used_ratio
-                        .with_label_values(&labels)
-                        .set(sample.used_ratio);
-
-                    debug!(
-                        datname = %sample.datname,
-                        schemaname = %sample.schemaname,
-                        sequencename = %sample.sequencename,
-                        used_ratio = sample.used_ratio,
-                        "updated pg_sequence_used_ratio metric"
-                    );
-                }
+            for (datname, samples) in &all_samples {
+                self.publish(datname, samples);
             }
 
             Ok(Collected::Fresh)
@@ -302,11 +379,98 @@ mod tests {
 
     #[test]
     fn query_reads_pg_sequences_with_safe_ratio() {
-        assert!(PG_SEQUENCES_QUERY.contains("FROM pg_sequences"));
+        assert!(PG_SEQUENCES_QUERY.contains("FROM pg_catalog.pg_sequences s"));
         assert!(PG_SEQUENCES_QUERY.contains("current_database() AS datname"));
-        assert!(PG_SEQUENCES_QUERY.contains("COALESCE(last_value, 0)::double precision"));
-        assert!(PG_SEQUENCES_QUERY.contains("max_value::double precision"));
-        assert!(PG_SEQUENCES_QUERY.contains("CASE WHEN max_value > 0"));
+        // Both directions, with a guarded divisor and an explicit result type.
+        assert!(PG_SEQUENCES_QUERY.contains("s.increment_by > 0"));
+        assert_eq!(
+            PG_SEQUENCES_QUERY
+                .matches("NULLIF(s.max_value::numeric - s.min_value::numeric + 1, 0))::double precision")
+                .count(),
+            2
+        );
+        // A NULL last_value is only a zero for a sequence the role may read.
+        assert!(!PG_SEQUENCES_QUERY.contains("COALESCE(s.last_value"));
+        assert!(PG_SEQUENCES_QUERY.contains("has_sequence_privilege(c.oid, 'SELECT,USAGE')"));
+    }
+
+    fn sample(name: &str, cycle: bool, used_ratio: Option<f64>) -> SequenceSample {
+        SequenceSample {
+            datname: "db".to_string(),
+            schemaname: "public".to_string(),
+            sequencename: name.to_string(),
+            cycle,
+            used_ratio,
+        }
+    }
+
+    fn gauge(registry: &Registry, family: &str, label: (&str, &str)) -> Option<f64> {
+        registry
+            .gather()
+            .iter()
+            .filter(|f| f.name() == family)
+            .flat_map(prometheus::proto::MetricFamily::get_metric)
+            .find(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.name() == label.0 && l.value() == label.1)
+            })
+            .map(|m| m.get_gauge().value())
+    }
+
+    #[test]
+    fn unreadable_sequences_are_counted_and_never_reported_as_zero() -> Result<()> {
+        let registry = Registry::new();
+        let collector = PgSequencesCollector::with_min_ratio(0.0);
+        collector.register_metrics(&registry)?;
+
+        collector.publish(
+            "db",
+            &[
+                sample("hidden_a", false, None),
+                sample("hidden_b", false, None),
+                sample("unused", false, Some(0.0)),
+                sample("wrapping", true, Some(0.9)),
+            ],
+        );
+
+        let ratio = |name| gauge(&registry, "pg_sequence_used_ratio", ("sequencename", name));
+        assert_eq!(ratio("hidden_a"), None);
+        assert_eq!(ratio("hidden_b"), None);
+        assert_eq!(ratio("unused"), Some(0.0));
+        assert_eq!(ratio("wrapping"), Some(0.9));
+        assert_eq!(
+            gauge(&registry, "pg_sequence_used_ratio", ("cycle", "true")),
+            Some(0.9)
+        );
+        assert_eq!(
+            gauge(&registry, "pg_sequences_unreadable", ("datname", "db")),
+            Some(2.0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_database_without_unreadable_sequences_reports_zero() -> Result<()> {
+        let registry = Registry::new();
+        let collector = PgSequencesCollector::new();
+        collector.register_metrics(&registry)?;
+
+        // Below the default threshold: no ratio series, but the database was sampled.
+        collector.publish("db", &[sample("low", false, Some(0.1))]);
+        collector.publish("empty", &[]);
+
+        assert_eq!(
+            gauge(&registry, "pg_sequence_used_ratio", ("datname", "db")),
+            None
+        );
+        for datname in ["db", "empty"] {
+            assert_eq!(
+                gauge(&registry, "pg_sequences_unreadable", ("datname", datname)),
+                Some(0.0)
+            );
+        }
+        Ok(())
     }
 
     #[test]

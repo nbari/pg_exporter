@@ -460,6 +460,18 @@ topk(20, pg_sequence_used_ratio{job="$job", instance="$instance", datname=~"$dat
 count(pg_sequence_used_ratio{job="$job", instance="$instance"} >= 0.9) or vector(0)
 ```
 
+The ratio is the position of `last_value` inside the sequence's `min_value`..`max_value`
+range in its direction of travel, so descending sequences are measured too; `cycle="true"`
+marks the ones that wrap around instead of failing.
+
+A sequence the exporter role cannot read is not measured at all. `pg_monitor` does not
+include that privilege, so check the grant before trusting an empty panel:
+
+```promql
+# Sequences without a used ratio because the role cannot read them
+pg_sequences_unreadable{job="$job", instance="$instance"} > 0
+```
+
 The fix is to migrate the underlying column to `bigint` (or `ALTER SEQUENCE ... AS
 bigint` where the column already allows it) well before the ratio reaches `1.0`. The
 Grafana **Sequence Exhaustion** row ranks the hottest sequences. Requires

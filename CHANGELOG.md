@@ -15,13 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has a Deployment example with both probes.
   [#53](https://github.com/nbari/pg_exporter/issues/53)
 
+- Add `pg_sequences_unreadable{datname}` to the `sequences` collector: the number of
+  sequences whose value the exporter role cannot read.
+  [#54](https://github.com/nbari/pg_exporter/issues/54)
+
 ### Changed
 
+- `pg_sequence_used_ratio` has a new `cycle` label (`true` for a sequence that wraps
+  around instead of failing), and its value is now the consumed share of the
+  `min_value`..`max_value` range in the sequence's direction. For a default ascending
+  sequence that is still `last_value / max_value`.
+  [#54](https://github.com/nbari/pg_exporter/issues/54)
 - Update dependencies, including `tokio` to 1.54.2, `tracing` to 0.1.45, `jiff` to 1.1.1,
   `tonic` to 0.14.11, and `testcontainers` to 0.29.
 
 ### Fixed
 
+- Stop reporting a sequence the exporter role cannot read as `pg_sequence_used_ratio 0`.
+  It has no ratio now and is counted in `pg_sequences_unreadable`. Descending sequences,
+  which always reported `0`, are measured towards `min_value`.
+  [#54](https://github.com/nbari/pg_exporter/issues/54)
 - Name the creating role in the `sequences` collector's default-privileges example
   (`ALTER DEFAULT PRIVILEGES FOR ROLE ...`). Without it, sequences the application
   owner created later stayed unreadable for the exporter.
