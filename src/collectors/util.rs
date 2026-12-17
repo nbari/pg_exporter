@@ -818,7 +818,19 @@ pub async fn open_db_connection(
             tracing::debug!(database = datname, "database disappeared before connection");
             Ok(None)
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(connect_error(error)),
+    }
+}
+
+/// The error of a failed connection, for the collectors that log it and put it into
+/// the response of a failed scrape. It keeps its type, which callers may inspect,
+/// unless its text quotes a TLS file; see [`printable_connect_error`].
+fn connect_error(error: sqlx::Error) -> anyhow::Error {
+    let printable = printable_connect_error(&error);
+    if printable == error.to_string() {
+        error.into()
+    } else {
+        anyhow!(printable)
     }
 }
 
@@ -861,7 +873,7 @@ pub(crate) async fn finish_db_query<T>(
 
 #[cfg(test)]
 mod printable_connect_error_tests {
-    use super::printable_connect_error;
+    use super::{connect_error, printable_connect_error};
 
     const REPLACED: &str = "a TLS certificate or key cannot be parsed as PEM";
 
@@ -886,6 +898,21 @@ mod printable_connect_error_tests {
                 "{quoting}"
             );
         }
+    }
+
+    #[test]
+    fn a_per_database_connection_error_keeps_its_type_unless_it_quotes_a_file() {
+        let quoting =
+            sqlx::Error::Configuration("illegal section start: [45, 45, 45, 66, 69]".into());
+        let replaced = connect_error(quoting);
+        assert_eq!(replaced.to_string(), REPLACED);
+        assert!(replaced.downcast_ref::<sqlx::Error>().is_none());
+
+        let kept = connect_error(sqlx::Error::PoolTimedOut);
+        assert!(matches!(
+            kept.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::PoolTimedOut)
+        ));
     }
 
     #[test]

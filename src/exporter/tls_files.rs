@@ -16,8 +16,9 @@
 //!   from cannot differ from what was recorded as in use, whatever happens to the files
 //!   in between. Once such options are installed `SQLx` reads no TLS file any more.
 //! - Files that are missing, half written or wrong never replace a working connector,
-//!   because they do not open a connection. The connection has to be encrypted: with
-//!   `sslmode=prefer` a server without TLS accepts any files, having never seen them.
+//!   because they do not open a connection. The connection has to use TLS: with
+//!   `sslmode=prefer` a peer without TLS accepts any files, having never seen them, so
+//!   the verifying connection is made with `require`.
 //! - The task, not the request handlers, reads the files, in a thread of its own: a
 //!   mount that stalls delays the check, and neither a scrape, a health probe nor the
 //!   shutdown of the process.
@@ -371,42 +372,38 @@ fn read_all(files: &[(TlsFile, PathBuf)]) -> Contents {
         .collect()
 }
 
-/// Opens one encrypted connection and closes it again.
+/// Opens one connection that uses TLS and closes it again.
 ///
 /// It holds a per-database query permit meanwhile, so it is counted in the bound on the
 /// exporter's connections like any connection outside the shared pool.
 async fn opens_a_connection(options: PgConnectOptions) -> Result<()> {
     let _permit = acquire_db_query_permit().await?;
     let limit = get_connect_timeout();
-    let mut connection = timeout(limit, PgConnection::connect_with(&options))
+    let options = requiring_tls(options);
+    let connection = timeout(limit, PgConnection::connect_with(&options))
         .await
         .map_err(|_| anyhow!("connecting exceeded the connect timeout of {limit:?}"))?
         .map_err(|error| anyhow!(printable(&error)))?;
-
-    // With `prefer`, `SQLx` continues in plain text when the server has no TLS, and then
-    // never looked at the files. The other modes fail unless the handshake worked.
-    let encrypted = if matches!(options.get_ssl_mode(), PgSslMode::Prefer) {
-        timeout(
-            limit,
-            sqlx::query_scalar::<_, bool>(ENCRYPTED_QUERY).fetch_one(&mut connection),
-        )
-        .await
-        .map_err(|_| anyhow!("asking the server whether the connection is encrypted timed out"))
-        .and_then(|asked| asked.map_err(|error| anyhow!(printable(&error))))
-    } else {
-        Ok(true)
-    };
-    // A close that fails says nothing about the files.
+    // The handshake is what was asked; a close that fails says nothing about the files.
     let _ = timeout(limit, connection.close()).await;
-    if !encrypted? {
-        bail!("the server did not encrypt the connection, so the files were not tried");
-    }
     Ok(())
 }
 
-/// Whether the server sees this session as encrypted.
-const ENCRYPTED_QUERY: &str = "SELECT COALESCE((SELECT ssl FROM pg_catalog.pg_stat_ssl \
-     WHERE pid = pg_catalog.pg_backend_pid()), false)";
+/// The options to verify `options` with.
+///
+/// With `prefer`, `SQLx` continues in plain text when the peer has no TLS, and then
+/// never looked at the files. The verifying connection therefore uses `require`,
+/// which builds the same connector from the same bytes and fails without a handshake.
+/// What the server reports about the session would not do: behind a pooler it
+/// describes the pooler's connection. The other modes that read files already fail
+/// without a handshake.
+fn requiring_tls(options: PgConnectOptions) -> PgConnectOptions {
+    if matches!(options.get_ssl_mode(), PgSslMode::Prefer) {
+        options.ssl_mode(PgSslMode::Require)
+    } else {
+        options
+    }
+}
 
 /// A connection error for a log line: no file contents, and one line.
 fn printable(error: &sqlx::Error) -> String {
@@ -800,6 +797,32 @@ mod tests {
         assert!(printable(&plain).contains("UnknownIssuer"));
         let long = sqlx::Error::Protocol(format!("first line\n{}", "x".repeat(1000)));
         assert!(printable(&long).ends_with("first line"));
+    }
+
+    #[test]
+    fn files_are_verified_over_tls_whatever_the_sslmode_allows() -> Result<()> {
+        for (mode, verified_with) in [
+            ("prefer", "Require"),
+            ("require", "Require"),
+            ("verify-ca", "VerifyCa"),
+            ("verify-full", "VerifyFull"),
+        ] {
+            let options =
+                PgConnectOptions::from_str(&format!("postgresql://u@h/db?sslmode={mode}"))?
+                    .ssl_client_cert_from_pem("certificate")
+                    .ssl_client_key_from_pem("key");
+            let verifying = requiring_tls(options);
+            assert_eq!(
+                format!("{:?}", verifying.get_ssl_mode()),
+                verified_with,
+                "sslmode={mode}"
+            );
+            // The files' contents are the ones that will be installed.
+            let url = verifying.to_url_lossy();
+            assert!(url.as_str().contains("sslcert=certificate"), "{url}");
+            assert!(url.as_str().contains("sslkey=key"), "{url}");
+        }
+        Ok(())
     }
 
     #[test]
