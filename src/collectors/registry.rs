@@ -6,7 +6,7 @@ use crate::{
         sequences::SequencesCollector,
         statements::StatementsCollector,
         system::SystemCollector,
-        util::{get_scrape_timeout, refresh_pg_version},
+        util::{get_scrape_timeout, printable_connect_error, refresh_pg_version},
     },
     exporter::GIT_COMMIT_HASH,
 };
@@ -385,7 +385,10 @@ impl CollectorRegistry {
                 ActivePool::Available(shared_pool.clone())
             }
             Err(error) => {
-                error!("Failed to connect to PostgreSQL: {}", error);
+                error!(
+                    "Failed to connect to PostgreSQL: {}",
+                    printable_connect_error(&error)
+                );
                 self.pg_up_gauge.set(0.0);
                 ActivePool::Unavailable
             }

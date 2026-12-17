@@ -748,6 +748,34 @@ pub fn connect_options_for_db(datname: &str) -> Result<PgConnectOptions> {
     Ok(base.database(datname))
 }
 
+/// A connection error as text for a log line.
+///
+/// `SQLx` and the PEM parser quote what they could not parse: a certificate bundle
+/// given inline, or the bytes of a line of a key file, as a list of numbers. Such a
+/// message is replaced as a whole; every other error is returned as it is.
+pub(crate) fn printable_connect_error(error: &sqlx::Error) -> String {
+    let text = error.to_string();
+    if !matches!(error, sqlx::Error::Tls(_) | sqlx::Error::Configuration(_)) {
+        return text;
+    }
+    let bytes_as_numbers = text
+        .as_bytes()
+        .windows(2)
+        .any(|pair| matches!(pair, [b'[', digit] if digit.is_ascii_digit()));
+    // `Invalid certificate file: <path>` names a file; without `file:` the bundle follows.
+    let quoted_bundle =
+        text.contains("Invalid certificate") && !text.contains("Invalid certificate file: ");
+    if bytes_as_numbers
+        || quoted_bundle
+        || ["-----", "section", "base64"]
+            .iter()
+            .any(|marker| text.contains(marker))
+    {
+        return "a TLS certificate or key cannot be parsed as PEM".to_string();
+    }
+    text
+}
+
 /// Open a fresh connection to the specified non-default database.
 ///
 /// Connections are intentionally **not** pooled or cached: the caller runs a single scrape
@@ -827,6 +855,66 @@ pub(crate) async fn finish_db_query<T>(
                     "failed to close database connection after query failure");
             }
             Err(query_error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod printable_connect_error_tests {
+    use super::printable_connect_error;
+
+    const REPLACED: &str = "a TLS certificate or key cannot be parsed as PEM";
+
+    #[test]
+    fn messages_that_quote_file_contents_are_replaced() {
+        for quoting in [
+            // SQLx, for a bundle given inline.
+            "Invalid certificate -----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+            "Invalid certificate MIIBsecret",
+            // The PEM parser, for a line of a key file.
+            "illegal section start: [45, 45, 45, 45, 45, 66, 69, 71, 73, 78]",
+            "base64 decode error: [83, 69, 67, 82, 69, 84]",
+        ] {
+            assert_eq!(
+                printable_connect_error(&sqlx::Error::Tls(quoting.into())),
+                REPLACED,
+                "{quoting}"
+            );
+            assert_eq!(
+                printable_connect_error(&sqlx::Error::Configuration(quoting.into())),
+                REPLACED,
+                "{quoting}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_messages_are_kept() {
+        for (error, kept) in [
+            (
+                sqlx::Error::Tls("invalid peer certificate: UnknownIssuer".into()),
+                "invalid peer certificate: UnknownIssuer",
+            ),
+            (
+                sqlx::Error::Tls("Invalid certificate file: /tls/ca.crt".into()),
+                "/tls/ca.crt",
+            ),
+            (
+                sqlx::Error::Configuration("no keys found pem file".into()),
+                "no keys found pem file",
+            ),
+            (
+                sqlx::Error::Configuration("user auth key and certs must be given together".into()),
+                "must be given together",
+            ),
+            // Only TLS and configuration errors can quote a file.
+            (
+                sqlx::Error::Protocol("unexpected [1, 2] section".into()),
+                "unexpected [1, 2] section",
+            ),
+        ] {
+            let text = printable_connect_error(&error);
+            assert!(text.contains(kept), "{text}");
         }
     }
 }

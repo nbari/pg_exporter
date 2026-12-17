@@ -289,9 +289,12 @@ a connection once it is older than two minutes, the next time the connection is 
 handed back.
 
 In Kubernetes, mount the Secret as a directory: a file mounted with `subPath` is never
-updated. The files are not read when `sslmode` is `disable` or `allow`, which connect
-without TLS. A parameter that names a directory, a FIFO or another special file is
-refused at startup.
+updated. Only the files that are used with the `sslmode` are read: none with `disable`
+or `allow`, which connect without TLS, and `sslrootcert` only with `verify-ca` and
+`verify-full`. One of those that names a directory, a FIFO or another special file is
+refused at startup. With `sslmode=prefer`, renewed files go into use only once the
+server has encrypted a connection made with them; use `require` or stricter if the
+client certificate matters.
 
 ### Docker Secrets Support
 

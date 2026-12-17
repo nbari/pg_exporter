@@ -16,14 +16,15 @@
 //!   from cannot differ from what was recorded as in use, whatever happens to the files
 //!   in between. Once such options are installed `SQLx` reads no TLS file any more.
 //! - Files that are missing, half written or wrong never replace a working connector,
-//!   because they do not open a connection.
+//!   because they do not open a connection. The connection has to be encrypted: with
+//!   `sslmode=prefer` a server without TLS accepts any files, having never seen them.
 //! - The task, not the request handlers, reads the files, in a thread of its own: a
 //!   mount that stalls delays the check, and neither a scrape, a health probe nor the
 //!   shutdown of the process.
 
 use crate::collectors::util::{
     acquire_db_query_permit, apply_connection_hardening, get_connect_timeout,
-    replace_base_connect_options,
+    printable_connect_error, replace_base_connect_options,
 };
 use anyhow::{Result, anyhow, bail};
 use secrecy::{ExposeSecret, SecretString};
@@ -54,6 +55,9 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 /// the next check waits for the same read, so a stalled mount holds one thread, not one
 /// more with every check.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long startup waits for the file system to say what the TLS parameters name.
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What the TLS files contained: one hash per file. Only equality matters, so a 64-bit
 /// hash is enough.
@@ -97,55 +101,89 @@ impl Drop for Watch {
     }
 }
 
-/// Starts the task that puts renewed TLS files into use.
+/// Refuses a TLS parameter that names something other than a regular file.
 ///
-/// Returns `None` when there is nothing to watch: the DSN names no TLS file, or its
-/// `sslmode` makes `SQLx` connect without TLS. Call it after the base connect options
-/// are set, because the task replaces them. The first check runs at once; until it has
-/// installed options, `SQLx` reads the files itself, as it does without this task.
+/// Call it before the first connection is opened: `SQLx` would read the path then, and
+/// reading a FIFO blocks a thread that the runtime waits for when the process exits. A
+/// file that does not exist is accepted; it may still arrive. The check runs in a
+/// thread of its own and is skipped when the file system does not answer in time.
 ///
 /// # Errors
 ///
-/// Returns an error if a TLS parameter names something that exists and is not a
-/// regular file. It can never be used, and reading it (a FIFO) could block forever.
-pub fn watch(dsn: &SecretString, pool: PgPool) -> Result<Option<Watch>> {
-    let Ok(options) = PgConnectOptions::from_str(dsn.expose_secret()) else {
-        return Ok(None);
-    };
-    if !reads_tls_files(&options) {
-        return Ok(None);
-    }
-    let files = tls_files(dsn.expose_secret(), |name| std::env::var(name).ok());
+/// Returns an error that names the parameter if it is a directory, a FIFO, a socket
+/// or a device.
+pub async fn preflight(dsn: &SecretString) -> Result<()> {
+    let files = watched(dsn);
     if files.is_empty() {
-        return Ok(None);
+        return Ok(());
     }
-    for (file, path) in &files {
-        if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
-            bail!(
-                "{} names {}, which is not a regular file",
-                file.parameter(),
-                shown(path)
-            );
-        }
+    let (sender, receiver) = oneshot::channel();
+    let started = std::thread::Builder::new()
+        .name("tls-files".to_string())
+        .spawn(move || {
+            let special = files.into_iter().find(|(_, path)| {
+                std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file())
+            });
+            let _ = sender.send(special);
+        });
+    if started.is_err() {
+        return Ok(());
     }
+    if let Ok(Ok(Some((file, path)))) = timeout(PREFLIGHT_TIMEOUT, receiver).await {
+        bail!(
+            "{} names {}, which is not a regular file",
+            file.parameter(),
+            shown(&path)
+        );
+    }
+    Ok(())
+}
 
+/// Starts the task that puts renewed TLS files into use.
+///
+/// Returns `None` when there is nothing to watch: the DSN names no TLS file that `SQLx`
+/// reads with its `sslmode`. Call it after the base connect options are set, because
+/// the task replaces them. The first check runs at once; until it has installed
+/// options, `SQLx` reads the files itself, as it does without this task.
+pub fn watch(dsn: &SecretString, pool: PgPool) -> Option<Watch> {
+    let files = watched(dsn);
+    if files.is_empty() {
+        return None;
+    }
     let mut watcher = Watcher::new(dsn.clone(), files);
-    Ok(Some(Watch(tokio::spawn(async move {
+    Some(Watch(tokio::spawn(async move {
         let mut ticks = interval(CHECK_INTERVAL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
             watcher.check(&pool).await;
         }
-    }))))
+    })))
 }
 
-/// `SQLx` does not attempt TLS with `disable`, and not with `allow` either.
-fn reads_tls_files(options: &PgConnectOptions) -> bool {
-    !matches!(
-        options.get_ssl_mode(),
-        PgSslMode::Disable | PgSslMode::Allow
-    )
+/// The TLS files of `dsn` that `SQLx` reads with the DSN's `sslmode`.
+fn watched(dsn: &SecretString) -> Vec<(TlsFile, PathBuf)> {
+    let Ok(options) = PgConnectOptions::from_str(dsn.expose_secret()) else {
+        return Vec::new();
+    };
+    let mode = options.get_ssl_mode();
+    tls_files(dsn.expose_secret(), |name| std::env::var(name).ok())
+        .into_iter()
+        .filter(|(file, _)| read_by_sqlx(mode, *file))
+        .collect()
+}
+
+/// Whether `SQLx` reads `file` with this `sslmode`.
+///
+/// It does not attempt TLS with `disable` or `allow`, and it reads the root certificate
+/// only when it verifies the server (`verify-ca`, `verify-full`). A file it does not
+/// read is not watched, and may be anything, as before.
+fn read_by_sqlx(mode: PgSslMode, file: TlsFile) -> bool {
+    match mode {
+        PgSslMode::Disable | PgSslMode::Allow => false,
+        PgSslMode::Prefer | PgSslMode::Require => file != TlsFile::RootCert,
+        PgSslMode::VerifyCa | PgSslMode::VerifyFull => true,
+    }
 }
 
 /// A path for a log line. `SQLx` takes any value of these parameters as a path, so a
@@ -263,9 +301,7 @@ impl Watcher {
         // The clone shares the candidate's connector cache: the connector this
         // connection builds is the one the candidate carries afterwards.
         if let Err(error) = verify(candidate.clone()).await {
-            return Step::Kept(format!(
-                "no connection could be opened with them: {error:#}"
-            ));
+            return Step::Kept(format!("they could not be verified: {error:#}"));
         }
 
         self.installed = Some(current);
@@ -335,30 +371,47 @@ fn read_all(files: &[(TlsFile, PathBuf)]) -> Contents {
         .collect()
 }
 
-/// Opens one connection and closes it again.
+/// Opens one encrypted connection and closes it again.
 ///
 /// It holds a per-database query permit meanwhile, so it is counted in the bound on the
 /// exporter's connections like any connection outside the shared pool.
 async fn opens_a_connection(options: PgConnectOptions) -> Result<()> {
     let _permit = acquire_db_query_permit().await?;
     let limit = get_connect_timeout();
-    let connection = timeout(limit, PgConnection::connect_with(&options))
+    let mut connection = timeout(limit, PgConnection::connect_with(&options))
         .await
         .map_err(|_| anyhow!("connecting exceeded the connect timeout of {limit:?}"))?
         .map_err(|error| anyhow!(printable(&error)))?;
-    // The handshake is what was asked; a close that fails says nothing about the files.
+
+    // With `prefer`, `SQLx` continues in plain text when the server has no TLS, and then
+    // never looked at the files. The other modes fail unless the handshake worked.
+    let encrypted = if matches!(options.get_ssl_mode(), PgSslMode::Prefer) {
+        timeout(
+            limit,
+            sqlx::query_scalar::<_, bool>(ENCRYPTED_QUERY).fetch_one(&mut connection),
+        )
+        .await
+        .map_err(|_| anyhow!("asking the server whether the connection is encrypted timed out"))
+        .and_then(|asked| asked.map_err(|error| anyhow!(printable(&error))))
+    } else {
+        Ok(true)
+    };
+    // A close that fails says nothing about the files.
     let _ = timeout(limit, connection.close()).await;
+    if !encrypted? {
+        bail!("the server did not encrypt the connection, so the files were not tried");
+    }
     Ok(())
 }
 
-/// A connection error for a log line. The options carry the files' contents, and
-/// `SQLx` quotes a certificate bundle it cannot parse.
+/// Whether the server sees this session as encrypted.
+const ENCRYPTED_QUERY: &str = "SELECT COALESCE((SELECT ssl FROM pg_catalog.pg_stat_ssl \
+     WHERE pid = pg_catalog.pg_backend_pid()), false)";
+
+/// A connection error for a log line: no file contents, and one line.
 fn printable(error: &sqlx::Error) -> String {
-    let text = error.to_string();
-    if text.contains("-----") {
-        return "the TLS files do not hold valid PEM data".to_string();
-    }
-    text.lines()
+    printable_connect_error(error)
+        .lines()
         .next()
         .unwrap_or_default()
         .chars()
@@ -478,21 +531,30 @@ mod tests {
     }
 
     #[test]
-    fn modes_without_tls_read_no_files() -> Result<()> {
-        for (mode, reads) in [
-            ("disable", false),
-            ("allow", false),
-            ("prefer", true),
-            ("require", true),
-            ("verify-ca", true),
-            ("verify-full", true),
-        ] {
-            let options = PgConnectOptions::from_str(&format!(
-                "postgresql://u@h/db?sslmode={mode}&sslrootcert=/tls/ca.crt"
-            ))?;
-            assert_eq!(reads_tls_files(&options), reads, "sslmode={mode}");
+    fn only_files_that_sqlx_reads_with_the_sslmode_are_watched() {
+        let watched = |mode: &str| -> Vec<&'static str> {
+            let dsn = SecretString::from(format!(
+                "postgresql://u@h/db?sslmode={mode}&sslrootcert=/tls/ca.crt&sslcert=/tls/tls.crt&sslkey=/tls/tls.key"
+            ));
+            watched(&dsn)
+                .into_iter()
+                .map(|(file, _)| file.parameter())
+                .collect()
+        };
+        for mode in ["disable", "allow"] {
+            assert_eq!(watched(mode), Vec::<&str>::new(), "sslmode={mode}");
         }
-        Ok(())
+        // The server is not verified, so the root certificate is never read.
+        for mode in ["prefer", "require"] {
+            assert_eq!(watched(mode), ["sslcert", "sslkey"], "sslmode={mode}");
+        }
+        for mode in ["verify-ca", "verify-full"] {
+            assert_eq!(
+                watched(mode),
+                ["sslrootcert", "sslcert", "sslkey"],
+                "sslmode={mode}"
+            );
+        }
     }
 
     fn watcher(ca: &Path, cert: &Path) -> Watcher {
@@ -690,16 +752,14 @@ mod tests {
     #[tokio::test]
     async fn a_parameter_that_names_no_regular_file_is_refused_at_startup() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let lazy_pool = |dsn: &str| -> Result<PgPool> {
-            Ok(sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy_with(PgConnectOptions::from_str(dsn)?))
+        let dsn = |mode: &str, parameter: &str, path: &Path| {
+            SecretString::from(format!(
+                "postgresql://u@localhost:1/db?sslmode={mode}&{parameter}={}",
+                path.display()
+            ))
         };
 
-        let dsn = format!(
-            "postgresql://u@localhost:1/db?sslmode=verify-full&sslrootcert={}",
-            dir.path().display()
-        );
-        let Err(error) = watch(&SecretString::from(dsn.clone()), lazy_pool(&dsn)?) else {
+        let Err(error) = preflight(&dsn("verify-full", "sslrootcert", dir.path())).await else {
             anyhow::bail!("a directory cannot be a CA file");
         };
         let message = error.to_string();
@@ -708,25 +768,38 @@ mod tests {
             message.ends_with("which is not a regular file"),
             "{message}"
         );
-
-        // A file that does not exist yet may still arrive, and without TLS nothing is read.
-        let missing = format!(
-            "postgresql://u@localhost:1/db?sslmode=verify-full&sslrootcert={}",
-            dir.path().join("ca.crt").display()
-        );
-        assert!(watch(&SecretString::from(missing.clone()), lazy_pool(&missing)?)?.is_some());
-        let without_tls = format!(
-            "postgresql://u@localhost:1/db?sslmode=disable&sslrootcert={}",
-            dir.path().display()
-        );
         assert!(
-            watch(
-                &SecretString::from(without_tls.clone()),
-                lazy_pool(&without_tls)?
-            )?
-            .is_none()
+            preflight(&dsn("require", "sslkey", dir.path()))
+                .await
+                .is_err()
         );
+
+        // A file that does not exist yet may still arrive.
+        preflight(&dsn(
+            "verify-full",
+            "sslrootcert",
+            &dir.path().join("ca.crt"),
+        ))
+        .await?;
+        // What SQLx does not read with the sslmode may be anything, as before.
+        preflight(&dsn("disable", "sslrootcert", dir.path())).await?;
+        preflight(&dsn("require", "sslrootcert", Path::new("/dev/null"))).await?;
         Ok(())
+    }
+
+    #[test]
+    fn connection_errors_are_printed_on_one_line_without_file_contents() {
+        let quoted = sqlx::Error::Configuration(
+            "illegal section start: [45, 45, 45, 45, 45, 66, 69, 71, 73, 78]".into(),
+        );
+        assert_eq!(
+            printable(&quoted),
+            "a TLS certificate or key cannot be parsed as PEM"
+        );
+        let plain = sqlx::Error::Tls("invalid peer certificate: UnknownIssuer".into());
+        assert!(printable(&plain).contains("UnknownIssuer"));
+        let long = sqlx::Error::Protocol(format!("first line\n{}", "x".repeat(1000)));
+        assert!(printable(&long).ends_with("first line"));
     }
 
     #[test]
@@ -738,22 +811,6 @@ mod tests {
         ] {
             assert_eq!(shown(Path::new(secret)), "a value that is not a path");
         }
-    }
-
-    #[test]
-    fn connection_errors_are_printed_without_file_contents() {
-        let quoted = sqlx::Error::Tls(
-            "Invalid certificate -----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
-                .into(),
-        );
-        assert_eq!(
-            printable(&quoted),
-            "the TLS files do not hold valid PEM data"
-        );
-        let plain = sqlx::Error::Tls("invalid peer certificate: UnknownIssuer".into());
-        assert!(printable(&plain).contains("UnknownIssuer"));
-        let long = sqlx::Error::Tls(format!("first line\n{}", "x".repeat(1000)).into());
-        assert!(printable(&long).ends_with("first line"));
     }
 
     #[tokio::test]

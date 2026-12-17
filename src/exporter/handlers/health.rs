@@ -1,4 +1,4 @@
-use crate::exporter::GIT_COMMIT_HASH;
+use crate::{collectors::util::printable_connect_error, exporter::GIT_COMMIT_HASH};
 use axum::{
     body::Body,
     extract::Extension,
@@ -39,6 +39,7 @@ async fn check_database_health(pool: &PgPool) -> Result<(), StatusCode> {
         .instrument(acquire_span)
         .await
         .map_err(|error| {
+            let error = printable_connect_error(&error);
             error!(%error, "Failed to acquire database connection");
             StatusCode::SERVICE_UNAVAILABLE
         })?;
