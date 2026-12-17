@@ -19,7 +19,7 @@ use axum::{
 };
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use std::{net::IpAddr, str::FromStr, time::Duration};
+use std::{net::IpAddr, str::FromStr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, time::timeout};
 use tower::ServiceBuilder;
 use tower_http::{
@@ -32,6 +32,7 @@ mod handlers;
 mod shutdown;
 #[cfg(feature = "telemetry")]
 mod telemetry;
+mod tls_files;
 
 pub mod built_info {
     #![allow(clippy::doc_markdown)]
@@ -51,6 +52,9 @@ pub async fn new(
     dsn: SecretString,
     collector_config: CollectorConfig,
 ) -> Result<()> {
+    // Before any connection is opened: the recorded TLS files must not be newer than
+    // the ones a connection was made with.
+    let tls_files = Arc::new(tls_files::TlsFiles::new(&dsn));
     let pool = connect_pool(&dsn)?;
 
     // Try to initialize version, but don't block startup if DB is down
@@ -61,7 +65,7 @@ pub async fn new(
     warn_if_system_collector_remote(&dsn, &enabled_collectors);
     let registry = CollectorRegistry::new(&collector_config);
 
-    let app = build_router(pool.clone(), registry);
+    let app = build_router(pool.clone(), registry, tls_files);
 
     let (listener, bind_addr) = bind_listener(port, listen).await?;
 
@@ -123,7 +127,11 @@ async fn initialize_version(pool: &sqlx::PgPool) -> Result<()> {
     Ok(())
 }
 
-fn build_router(pool: sqlx::PgPool, registry: CollectorRegistry) -> Router {
+fn build_router(
+    pool: sqlx::PgPool,
+    registry: CollectorRegistry,
+    tls_files: Arc<tls_files::TlsFiles>,
+) -> Router {
     let trace_layer = TraceLayer::new_for_http()
         .make_span_with(make_span)
         .on_response(on_response);
@@ -144,7 +152,12 @@ fn build_router(pool: sqlx::PgPool, registry: CollectorRegistry) -> Router {
         .route("/metrics", get(handlers::metrics))
         .route("/health", get(handlers::health).options(handlers::health))
         .route("/livez", get(handlers::live).options(handlers::live))
-        .layer(middleware.layer(Extension(pool)).layer(Extension(registry)))
+        .layer(
+            middleware
+                .layer(Extension(pool))
+                .layer(Extension(registry))
+                .layer(Extension(tls_files)),
+        )
 }
 
 async fn bind_listener(port: u16, listen: Option<String>) -> Result<(TcpListener, String)> {

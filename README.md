@@ -267,6 +267,25 @@ You can also omit parts of the DSN and rely on environment variables:
 
     PGUSER=postgres PGPASSWORD=secret pg_exporter --dsn postgresql://localhost:5432/postgres
 
+### TLS to PostgreSQL and certificate rotation
+
+TLS is configured in the DSN with the usual parameters, or with `PGSSLMODE`,
+`PGSSLROOTCERT`, `PGSSLCERT` and `PGSSLKEY`:
+
+    pg_exporter --dsn "postgresql://postgres_exporter@db.example:5432/postgres?sslmode=verify-full&sslrootcert=/tls/ca.crt&sslcert=/tls/tls.crt&sslkey=/tls/tls.key"
+
+The files named by `sslrootcert`, `sslcert` and `sslkey` are read again when their
+contents change, so a renewed CA, client certificate or key is used without a restart.
+The exporter compares the files before every scrape and every `/health` check; when one
+differs, the connections it opens from then on use the new files, and it logs
+`TLS files changed`. Connections that are already open keep the session they
+negotiated until the pool retires them, at most two minutes later.
+
+Replace the files atomically, as Kubernetes does for a Secret mounted as a directory
+(not with `subPath`, which is never updated). If a certificate and its key are written
+one after the other, a scrape in between can fail with a TLS error; the next one reads
+the complete pair.
+
 ### Docker Secrets Support
 
 For Docker Swarm or Kubernetes environments, you can use `PG_EXPORTER_DSN_FILE` to read the DSN from a file (e.g., Docker secrets):

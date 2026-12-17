@@ -12,7 +12,7 @@ use sqlx::{Connection, PgPool, Row};
 use std::{
     str::FromStr,
     sync::{
-        Arc,
+        Arc, PoisonError, RwLock,
         atomic::{AtomicI32, Ordering},
     },
     time::Duration,
@@ -25,8 +25,12 @@ use tokio::{
 /// Global holder for excluded databases, set once at startup via CLI/env.
 static EXCLUDED: OnceCell<Arc<[String]>> = OnceCell::new();
 
-/// Parsed base connect options derived from the provided DSN (set once).
-static BASE_OPTS: OnceCell<PgConnectOptions> = OnceCell::new();
+/// Parsed base connect options derived from the provided DSN.
+///
+/// Set at startup and replaced when the TLS files the DSN names change: `SQLx` builds its
+/// TLS connector from those files once and keeps it inside the options, so only a fresh
+/// options value reads renewed certificates (see `exporter::tls_files`).
+static BASE_OPTS: RwLock<Option<PgConnectOptions>> = RwLock::new(None);
 
 /// Default database name parsed from DSN.
 static DEFAULT_DB: OnceCell<String> = OnceCell::new();
@@ -699,17 +703,27 @@ async fn acquire_db_query_permit_from(limiter: Arc<Semaphore>) -> Result<DbQuery
 ///
 /// Returns an error if DSN parsing fails
 pub fn set_base_connect_options_from_dsn(dsn: &SecretString) -> Result<()> {
-    if BASE_OPTS.get().is_none() {
+    let mut base = BASE_OPTS.write().unwrap_or_else(PoisonError::into_inner);
+    if base.is_none() {
         let opts = apply_connection_hardening(PgConnectOptions::from_str(dsn.expose_secret())?)?;
-        let _ = BASE_OPTS.set(opts.clone());
 
         // Record default database name if present, else fallback to "postgres".
         // PgConnectOptions::get_database() returns Option<&str>.
         let dbname = opts.get_database().unwrap_or("postgres").to_string();
         let _ = DEFAULT_DB.set(dbname);
+        *base = Some(opts);
     }
 
     Ok(())
+}
+
+/// Replace the base connect options with a value built again from the same DSN.
+///
+/// Connections opened from now on use `opts`, and with it a TLS connector that has not
+/// been built yet. The default database is not touched: it comes from the DSN, which
+/// does not change while the exporter runs.
+pub(crate) fn replace_base_connect_options(opts: PgConnectOptions) {
+    *BASE_OPTS.write().unwrap_or_else(PoisonError::into_inner) = Some(opts);
 }
 
 /// Returns the default database name derived from the DSN, if available.
@@ -724,9 +738,13 @@ pub fn get_default_database() -> Option<&'static str> {
 ///
 /// Returns an error if base options are not initialized
 pub fn connect_options_for_db(datname: &str) -> Result<PgConnectOptions> {
-    let base = BASE_OPTS.get().cloned().ok_or_else(|| {
-        anyhow!("BASE_OPTS not set; call set_base_connect_options_from_dsn() at startup")
-    })?;
+    let base = BASE_OPTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .ok_or_else(|| {
+            anyhow!("BASE_OPTS not set; call set_base_connect_options_from_dsn() at startup")
+        })?;
     Ok(base.database(datname))
 }
 

@@ -295,6 +295,23 @@ Set `DOCKER_HOST` to your Docker/Podman socket if needed. CI requires the runtim
 database or host certificate files are modified. Locally, the test skips only when no
 runtime is available and it has not been explicitly required.
 
+## TLS File Rotation Regression
+
+`tests/tls_rotation.rs` runs the actual exporter binary with `sslmode=verify-full` and an
+`sslrootcert` file against a PostgreSQL container that holds two certificate authorities.
+The server changes to the certificate of the second authority and the exporter's sessions
+are closed; the exporter must then report `pg_up 0`, because its CA file still names the
+first authority. After the file is replaced, the next scrape must succeed for the shared
+pool and for a per-database connection, and `/health` must answer `200`, without a restart.
+
+```sh
+PG_EXPORTER_REQUIRE_TESTCONTAINERS=1 cargo test --locked --test tls_rotation
+```
+
+It uses the same runtime and `PG_EXPORTER_TEST_POSTGRES_TAG` conventions as the teardown
+test above. The certificates are generated inside the container; the CA file is written
+to a temporary directory.
+
 ## Scrape Tracing Regressions
 
 The registry unit test `spawned_scrape_preserves_request_spans_and_events` drives the

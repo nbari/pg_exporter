@@ -1,17 +1,25 @@
 use crate::collectors::registry::{CollectorRegistry, ScrapeError};
+use crate::exporter::tls_files::TlsFiles;
 use axum::{
     extract::Extension,
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 use sqlx::PgPool;
-use tracing::{debug, error, instrument};
+use std::sync::Arc;
+use tracing::{debug, error, instrument, warn};
 
-#[instrument(skip(pool, registry), fields(http.route="/metrics"))]
+#[instrument(skip(pool, registry, tls_files), fields(http.route="/metrics"))]
 pub async fn metrics(
     Extension(pool): Extension<PgPool>,
     Extension(registry): Extension<CollectorRegistry>,
+    Extension(tls_files): Extension<Arc<TlsFiles>>,
 ) -> Response {
+    // Renewed certificates are read before this scrape connects, not after it failed.
+    if let Err(error) = tls_files.refresh(&pool).await {
+        warn!(%error, "could not apply renewed TLS files; keeping the current ones");
+    }
+
     let mut headers = HeaderMap::new();
     headers.insert(
         "content-type",
