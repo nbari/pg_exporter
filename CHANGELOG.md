@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- Update dependencies, including `tokio` to 1.54.2, `tracing` to 0.1.45, `jiff` to 1.1.1,
+  `tonic` to 0.14.11, and `testcontainers` to 0.29.
+
 ### Fixed
 
 - Name the creating role in the `sequences` collector's default-privileges example
