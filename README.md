@@ -572,6 +572,7 @@ temporary writes locally, run `just bench-bloat` or `just bench-bloat 3000`.
 | `pg_index_bloat_bytes`, `pg_index_bloat_ratio` | B-tree main fork, with an additional `indexrelname` label. |
 | `pg_bloat_relations_skipped` | Number of candidates omitted before ranking, by database, `kind` (heap or index) and `reason`. |
 | `pg_bloat_stats_source{datname,source}` | One series with value `1` per successfully scraped database. `source` is `helper` or `pg_stats`. |
+| `pg_bloat_helper_version{datname}` | Version of the [bloat helper](#bloat-estimates-with-a-pg_monitor-only-role) installed in the database, `0` for a helper without a version marker. No series when no helper is installed. |
 
 The **Relations Skipped by Bloat Estimation** panel shows four series per
 successfully scraped database, including zeros. `missing_stats` means the
@@ -634,8 +635,9 @@ psql -X -v ON_ERROR_STOP=1 -d "$ADMIN_DSN" -f scripts/bloat-stats-helper.sql
 ```
 
 The script creates the dedicated `pgexporter` schema and grants `pg_monitor`
-schema usage and execution of `pgexporter.column_stats()`. It requires an unused
-schema name. The function runs as its superuser owner with a fixed search path
+schema usage and execution of `pgexporter.column_stats()`. A `pgexporter` schema
+that already exists is reused only when a superuser owns it; otherwise the script
+fails and changes nothing. The function runs as its superuser owner with a fixed search path
 and returns schema, relation, and column names plus average widths and null
 fractions. It exposes no application values, frequency lists, or histograms,
 and grants no table read access. It omits statistics for all relations with
@@ -645,11 +647,46 @@ fixed-width, non-null definitions without statistics.
 [PostgreSQL guidance for SECURITY DEFINER functions](https://www.postgresql.org/docs/current/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY)
 
 The collector falls back to `pg_stats` independently in any database where the
-helper is absent or the exporter lacks schema usage or execute permission.
+helper is absent, the exporter lacks schema usage or execute permission, or the
+helper does not return the columns this release reads.
 `pg_bloat_stats_source` reports `helper` when the collector uses the helper to
 supplement its estimates. To remove it, drop `pgexporter.column_stats()` and
 then the empty `pgexporter` schema. Analyzing tables still determines the
 freshness of estimates.
+
+##### Upgrading the helper
+
+Run the same script again, in each database, as a superuser. It replaces the
+function in one transaction, sets its grants again, and can be run any number
+of times, so deployment tooling can apply it on every release:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -d "$ADMIN_DSN" -f scripts/bloat-stats-helper.sql
+```
+
+The script records its version in the function's comment
+(`pg_exporter bloat helper v1`), and the collector exports it per database:
+
+```text
+pg_bloat_helper_version{datname="app"} 1
+```
+
+There is no series for a database without a helper. A helper installed by the
+script of release 0.24.0 has no marker and reports `0`; it returns the same
+columns and keeps working. The script in this repository installs version `1`.
+When a release changes the helper, its changelog says so and names the new
+version; until the script has been run again, the databases with the earlier
+helper report `pg_bloat_stats_source{source="pg_stats"}`, keep the estimates
+`pg_stats` allows, and the exporter logs a warning. To find databases whose
+installed helper is not being used:
+
+```promql
+pg_bloat_helper_version
+  and on(job, instance, datname) pg_bloat_stats_source{source="pg_stats"}
+```
+
+A helper that returns more columns than a release reads is still used, so the
+helper can be upgraded before the exporter.
 
 ### Enabled by default
 

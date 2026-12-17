@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sequences whose value the exporter role cannot read.
   [#54](https://github.com/nbari/pg_exporter/issues/54)
 
+- Make `scripts/bloat-stats-helper.sql` re-runnable: it upgrades an installed bloat
+  helper in place and records its version, which the collector exports as
+  `pg_bloat_helper_version{datname}`. A `pgexporter` schema that a superuser does not
+  own is still refused. [#51](https://github.com/nbari/pg_exporter/issues/51)
+
 ### Changed
 
 - `pg_sequence_used_ratio` has a new `cycle` label (`true` for a sequence that wraps
@@ -31,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fall back to `pg_stats` when a database's bloat helper does not return the columns
+  the collector reads, instead of dropping that database's bloat series. The helper's
+  columns are checked in the catalog before it is called.
+  [#51](https://github.com/nbari/pg_exporter/issues/51)
 - Stop reporting a sequence the exporter role cannot read as `pg_sequence_used_ratio 0`.
   It has no ratio now and is counted in `pg_sequences_unreadable`. Descending sequences,
   which always reported `0`, are measured towards `min_value`.

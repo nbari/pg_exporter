@@ -21,10 +21,56 @@ const ESTIMATES: &str = concat!(include_str!("stats.sql"), include_str!("estimat
 const HELPER_ESTIMATES: &str = concat!(include_str!("helper_stats.sql"), include_str!("estimates.sql"));
 const HAS_HELPER: &str = include_str!("has_helper.sql");
 const INVALID_SCHEMA_NAME: &str = "3F000";
+const UNDEFINED_COLUMN: &str = "42703";
+const DATATYPE_MISMATCH: &str = "42804";
 
 struct DatabaseSamples {
     source: &'static str,
+    /// Version of the installed helper, whether or not it was used.
+    helper_version: Option<i32>,
     rows: Vec<Sample>,
+}
+
+/// What `has_helper.sql` found in one database.
+struct HelperProbe {
+    installed: bool,
+    permitted: bool,
+    compatible: bool,
+    version: Option<i32>,
+}
+
+impl sqlx::FromRow<'_, PgRow> for HelperProbe {
+    fn from_row(row: &PgRow) -> sqlx::Result<Self> {
+        Ok(Self {
+            installed: row.try_get("installed")?,
+            permitted: row.try_get("permitted")?,
+            compatible: row.try_get("compatible")?,
+            version: row.try_get("version")?,
+        })
+    }
+}
+
+/// SQLSTATEs of a helper that cannot serve the estimate query, for which `pg_stats` is
+/// used instead.
+///
+/// The probe and the query are two statements. A DBA can revoke or remove the helper
+/// in between (`UNDEFINED_FUNCTION`, `INSUFFICIENT_PRIVILEGE`, `INVALID_SCHEMA_NAME`),
+/// or replace it with one from another release whose columns differ
+/// (`UNDEFINED_COLUMN`, `DATATYPE_MISMATCH`).
+fn helper_cannot_serve(error: &sqlx::Error) -> bool {
+    matches!(
+        error
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+            .as_deref(),
+        Some(
+            UNDEFINED_FUNCTION
+                | INSUFFICIENT_PRIVILEGE
+                | INVALID_SCHEMA_NAME
+                | UNDEFINED_COLUMN
+                | DATATYPE_MISMATCH
+        )
+    )
 }
 
 enum Sample {
@@ -65,6 +111,7 @@ impl sqlx::FromRow<'_, PgRow> for Sample {
 struct Metrics {
     skipped: IntGaugeVec,
     source: IntGaugeVec,
+    helper_version: IntGaugeVec,
     table_bytes: GaugeVec,
     table_ratio: GaugeVec,
     index_bytes: GaugeVec,
@@ -86,6 +133,13 @@ impl Metrics {
             source: IntGaugeVec::new(
                 Opts::new("pg_bloat_stats_source", "Column statistics source used by the latest bloat estimate"),
                 &["datname", "source"],
+            )?,
+            helper_version: IntGaugeVec::new(
+                Opts::new(
+                    "pg_bloat_helper_version",
+                    "Version of the bloat statistics helper installed in the database; 0 for a helper without a version marker",
+                ),
+                &["datname"],
             )?,
             table_bytes: GaugeVec::new(
                 Opts::new(
@@ -186,19 +240,26 @@ impl PgClassCollector {
     }
 
     async fn query_estimates(&self, conn: &mut PgConnection) -> Result<DatabaseSamples> {
-        if sqlx::query_scalar(HAS_HELPER).fetch_one(&mut *conn).await? {
+        let helper: HelperProbe = sqlx::query_as(HAS_HELPER).fetch_one(&mut *conn).await?;
+        let helper_version = helper.version.filter(|_| helper.installed);
+        if helper.installed && helper.permitted && !helper.compatible {
+            tracing::warn!(
+                helper_version,
+                "bloat statistics helper does not return the columns this release reads; using pg_stats. Run scripts/bloat-stats-helper.sql again to upgrade it"
+            );
+        }
+        if helper.installed && helper.permitted && helper.compatible {
             match sqlx::query_as(HELPER_ESTIMATES).bind(self.top_n).fetch_all(&mut *conn).await {
-                Ok(rows) => return Ok(DatabaseSamples { source: "helper", rows }),
-                // A DBA can revoke or remove the helper after the privilege check.
-                Err(error) if matches!(error.as_database_error().and_then(sqlx::error::DatabaseError::code).as_deref(),
-                    Some(UNDEFINED_FUNCTION | INSUFFICIENT_PRIVILEGE | INVALID_SCHEMA_NAME)) => {
-                    tracing::debug!(%error, "bloat statistics helper became unavailable");
+                Ok(rows) => return Ok(DatabaseSamples { source: "helper", helper_version, rows }),
+                // The helper changed after the probe.
+                Err(error) if helper_cannot_serve(&error) => {
+                    tracing::warn!(%error, helper_version, "bloat statistics helper could not be used; using pg_stats");
                 }
                 Err(error) => return Err(error.into()),
             }
         }
         let rows = sqlx::query_as(ESTIMATES).bind(self.top_n).fetch_all(conn).await?;
-        Ok(DatabaseSamples { source: "pg_stats", rows })
+        Ok(DatabaseSamples { source: "pg_stats", helper_version, rows })
     }
 
     #[instrument(name="db.query", skip(self, pool), fields(db.system="postgresql", db.sql.table="pg_class"))]
@@ -225,6 +286,7 @@ impl Collector for PgClassCollector {
         let metrics = self.metrics.get_or_try_init(Metrics::new)?;
         registry.register(Box::new(metrics.skipped.clone()))?;
         registry.register(Box::new(metrics.source.clone()))?;
+        registry.register(Box::new(metrics.helper_version.clone()))?;
         for gauge in metrics.gauges() {
             registry.register(Box::new(gauge.clone()))?;
         }
@@ -268,6 +330,9 @@ impl Collector for PgClassCollector {
             self.reset_metrics();
             for (database, sample) in samples {
                 metrics.source.get_metric_with_label_values(&[database, sample.source])?.set(1);
+                if let Some(version) = sample.helper_version {
+                    metrics.helper_version.get_metric_with_label_values(&[database])?.set(i64::from(version));
+                }
                 for row in &sample.rows {
                     metrics.observe(database, row)?;
                 }
@@ -282,6 +347,7 @@ impl Collector for PgClassCollector {
         if let Some(metrics) = self.metrics.get() {
             metrics.skipped.reset();
             metrics.source.reset();
+            metrics.helper_version.reset();
             for gauge in metrics.gauges() {
                 gauge.reset();
             }

@@ -232,7 +232,11 @@ The helper fixtures install `scripts/bloat-stats-helper.sql` in disposable
 databases. They check improved heap and index coverage under `pg_monitor`,
 compaction, fallback when the helper is missing or execution is revoked,
 row-level security exclusions including inherited relations, and the function's
-privileges and result shape.
+privileges and result shape. They also run the script again over the helper of
+release 0.24.0 (`tests/support/bloat-stats-helper-0.24.0.sql`) and over itself,
+check that a schema owned by another role is refused, and check the `pg_stats`
+fallback for a helper with other columns and for each SQLSTATE a helper replaced
+between the probe and the query can produce.
 A separate test verifies that `pg_read_all_data` exposes `pg_stats` for analyzed
 non-RLS tables and leaves RLS-protected statistics hidden.
 

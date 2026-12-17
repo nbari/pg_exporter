@@ -121,14 +121,16 @@ async fn bloat_partial_refresh_retries_failed_database_on_first_due_scrape() -> 
         .fetch_one(&admin)
         .await?;
     let db = common::IsolatedTestDatabase::new("bloat_partial").await?;
-    // An incompatible helper makes the estimate query fail in just this database.
-    sqlx::raw_sql(
-        "CREATE SCHEMA pgexporter;
-         CREATE FUNCTION pgexporter.column_stats() RETURNS integer
-         LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 'SELECT 1';
-         REVOKE ALL ON FUNCTION pgexporter.column_stats() FROM PUBLIC",
-    )
-    .execute(db.pool())
+    // The estimate query fails in just this database: new sessions there run as
+    // pg_monitor, which loses its only access to pg_stats. Keep one session that was
+    // opened before the role change for the repair.
+    let mut owner = db.pool().acquire().await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE SELECT ON pg_catalog.pg_stats FROM PUBLIC;
+         ALTER DATABASE \"{}\" SET role TO 'pg_monitor'",
+        db.database_name().replace('"', "\"\"")
+    )))
+    .execute(&mut *owner)
     .await?;
     let config = get_collector_config(&commands::new().try_get_matches_from([
         "pg_exporter",
@@ -141,9 +143,10 @@ async fn bloat_partial_refresh_retries_failed_database_on_first_due_scrape() -> 
     ensure!(samples(&partial, &healthy, "pg_bloat_stats_source")?.len() == 1);
     ensure!(samples(&partial, db.database_name(), "pg_bloat_stats_source")?.is_empty());
 
-    sqlx::query("DROP FUNCTION pgexporter.column_stats()")
-        .execute(db.pool())
+    sqlx::query("GRANT SELECT ON pg_catalog.pg_stats TO PUBLIC")
+        .execute(&mut *owner)
         .await?;
+    drop(owner);
     // Past the default interval, but still within this collector's configured hour.
     tokio::time::pause();
     tokio::time::advance(Duration::from_mins(20)).await;
@@ -717,5 +720,323 @@ async fn pg_read_all_data_exposes_statistics_for_non_rls_tables() -> Result<()> 
         .await?;
     ensure!(allowed == 1 && hidden == 0);
     tx.rollback().await?;
+    db.cleanup().await
+}
+
+const HELPER_SCRIPT: &str = include_str!("../scripts/bloat-stats-helper.sql");
+/// The helper as release 0.24.0 installed it: no version marker, not re-runnable.
+const HELPER_SCRIPT_0_24_0: &str = include_str!("support/bloat-stats-helper-0.24.0.sql");
+
+fn bloat_registry() -> Result<CollectorRegistry> {
+    let config = get_collector_config(&commands::new().try_get_matches_from([
+        "pg_exporter",
+        "--collector.bloat",
+        "--bloat.refresh-interval",
+        "0",
+    ])?)?;
+    Ok(CollectorRegistry::new(&config))
+}
+
+/// A bloated, analyzed table, so that a working statistics source yields an estimate.
+async fn seed_churn(pool: &sqlx::PgPool) -> Result<()> {
+    for sql in [
+        "CREATE TABLE churn(id int PRIMARY KEY, payload text, note varchar) WITH (autovacuum_enabled=false)",
+        "INSERT INTO churn SELECT i, repeat(md5(i::text), 3), CASE WHEN i % 7 <> 0 THEN i::text END FROM generate_series(1, 30000) i",
+        "DELETE FROM churn WHERE id % 3 <> 0",
+        "VACUUM (ANALYZE, INDEX_CLEANUP ON) churn",
+    ] {
+        sqlx::query(sql).execute(pool).await?;
+    }
+    Ok(())
+}
+
+fn helper_version(payload: &str, database: &str) -> Result<Option<f64>> {
+    let values = samples(payload, database, "pg_bloat_helper_version")?;
+    ensure!(
+        values.len() <= 1,
+        "one helper version per database: {values:?}"
+    );
+    Ok(values.into_iter().next().map(|(_, value)| value))
+}
+
+/// What the catalog says about the installed helper: how many `column_stats` functions
+/// the schema holds, the recorded marker, and who may execute the function.
+async fn installed_helper(pool: &sqlx::PgPool) -> Result<(i64, Option<String>, Vec<String>)> {
+    let functions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_catalog.pg_proc p
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'pgexporter'",
+    )
+    .fetch_one(pool)
+    .await?;
+    let marker: Option<String> = sqlx::query_scalar(
+        "SELECT pg_catalog.obj_description('pgexporter.column_stats()'::regprocedure, 'pg_proc')",
+    )
+    .fetch_one(pool)
+    .await?;
+    let grantees: Vec<String> = sqlx::query_scalar(
+        "SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE acl.grantee::regrole::text END
+         FROM pg_catalog.pg_proc p
+         CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl
+         WHERE p.oid = 'pgexporter.column_stats()'::regprocedure
+           AND acl.privilege_type = 'EXECUTE' AND acl.grantee <> p.proowner
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok((functions, marker, grantees))
+}
+
+/// Issue #51: the script is run again to upgrade. It must replace the helper of an
+/// earlier release in place, record its version, and leave exactly one valid helper.
+#[tokio::test]
+async fn helper_script_upgrades_an_earlier_helper_and_can_be_run_again() -> Result<()> {
+    let admin = common::create_test_pool().await?;
+    let db = common::IsolatedTestDatabase::new("bloat_helper_up").await?;
+    let database = db.database_name();
+    seed_churn(db.pool()).await?;
+    let registry = bloat_registry()?;
+
+    let without = registry.collect_all(&admin).await?;
+    ensure!(
+        helper_version(&without, database)?.is_none(),
+        "no helper, no version"
+    );
+
+    // The helper of 0.24.0 has the same function and no marker: it is used, as version 0.
+    sqlx::raw_sql(HELPER_SCRIPT_0_24_0)
+        .execute(db.pool())
+        .await?;
+    let earlier = registry.collect_all(&admin).await?;
+    stats_source_is(&earlier, database, "helper")?;
+    ensure!(helper_version(&earlier, database)? == Some(0.0));
+    // That script could not be run twice; this is what the new one replaces.
+    let mut conn = db.pool().acquire().await?;
+    ensure!(
+        sqlx::raw_sql(HELPER_SCRIPT_0_24_0)
+            .execute(&mut *conn)
+            .await
+            .is_err()
+    );
+    sqlx::query("ROLLBACK").execute(&mut *conn).await?;
+    drop(conn);
+
+    for run in 1..=3 {
+        sqlx::raw_sql(HELPER_SCRIPT)
+            .execute(db.pool())
+            .await
+            .with_context(|| format!("run {run} of the helper script"))?;
+        let (functions, marker, grantees) = installed_helper(db.pool()).await?;
+        ensure!(functions == 1, "run {run} left {functions} functions");
+        ensure!(marker.as_deref() == Some("pg_exporter bloat helper v1"));
+        ensure!(
+            grantees == ["pg_monitor"],
+            "run {run}: only pg_monitor may execute the helper, got {grantees:?}"
+        );
+        let upgraded = registry.collect_all(&admin).await?;
+        stats_source_is(&upgraded, database, "helper")?;
+        ensure!(helper_version(&upgraded, database)? == Some(1.0));
+        ensure!(
+            only_value(
+                &upgraded,
+                database,
+                "pg_table_bloat_bytes",
+                "relname=\"churn\""
+            )? > 0.0
+        );
+    }
+    db.cleanup().await
+}
+
+/// A `pgexporter` schema that a superuser does not own is someone else's: the script
+/// must fail and leave it untouched.
+#[tokio::test]
+async fn helper_script_does_not_adopt_a_schema_owned_by_another_role() -> Result<()> {
+    let db = common::IsolatedTestDatabase::new("bloat_helper_own").await?;
+    let role = format!("bloat_schema_owner_{}", std::process::id());
+    let mut conn = db.pool().acquire().await?;
+    let outcome = async {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role} NOSUPERUSER; CREATE SCHEMA pgexporter AUTHORIZATION {role}"
+        )))
+        .execute(&mut *conn)
+        .await?;
+
+        let refused = sqlx::raw_sql(HELPER_SCRIPT).execute(&mut *conn).await;
+        sqlx::query("ROLLBACK").execute(&mut *conn).await?;
+        let message = refused.err().map(|error| error.to_string());
+        ensure!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.contains("not owned by a superuser")),
+            "the script must refuse the schema: {message:?}"
+        );
+        let untouched: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (
+                 SELECT FROM pg_catalog.pg_proc p
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname = 'pgexporter')
+             AND NOT pg_catalog.has_schema_privilege('pg_monitor', 'pgexporter', 'USAGE')",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        ensure!(untouched, "a refused install must change nothing");
+        Ok(())
+    }
+    .await;
+    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA IF EXISTS pgexporter CASCADE; DROP ROLE IF EXISTS {role}"
+    )))
+    .execute(&mut *conn)
+    .await;
+    drop(conn);
+    db.cleanup().await?;
+    outcome
+}
+
+const HELPER_COLUMNS: &str = "schemaname pg_catalog.name, tablename pg_catalog.name, \
+    attname pg_catalog.name, avg_width pg_catalog.int4, null_frac pg_catalog.float4";
+
+/// Issue #51: a helper whose columns do not match what this release reads must not cost
+/// the database its bloat series. The probe sees the mismatch in the catalog, and
+/// `pg_stats` is used.
+#[tokio::test]
+async fn incompatible_helper_falls_back_to_pg_stats() -> Result<()> {
+    let admin = common::create_test_pool().await?;
+    let db = common::IsolatedTestDatabase::new("bloat_helper_bad").await?;
+    let database = db.database_name();
+    seed_churn(db.pool()).await?;
+    sqlx::query("CREATE SCHEMA pgexporter")
+        .execute(db.pool())
+        .await?;
+    let registry = bloat_registry()?;
+
+    for (case, returns, body) in [
+        ("not a table", "integer".to_string(), "SELECT 1"),
+        (
+            "a renamed column",
+            "TABLE (schemaname pg_catalog.name, relname pg_catalog.name, attname pg_catalog.name, \
+             avg_width pg_catalog.int4, null_frac pg_catalog.float4)"
+                .to_string(),
+            "SELECT NULL::name, NULL::name, NULL::name, NULL::int4, NULL::float4 WHERE false",
+        ),
+        (
+            "another column type",
+            "TABLE (schemaname pg_catalog.name, tablename pg_catalog.name, attname pg_catalog.name, \
+             avg_width pg_catalog.text, null_frac pg_catalog.float4)"
+                .to_string(),
+            "SELECT NULL::name, NULL::name, NULL::name, NULL::text, NULL::float4 WHERE false",
+        ),
+        (
+            "a missing column",
+            "TABLE (schemaname pg_catalog.name, tablename pg_catalog.name, attname pg_catalog.name, \
+             avg_width pg_catalog.int4)"
+                .to_string(),
+            "SELECT NULL::name, NULL::name, NULL::name, NULL::int4 WHERE false",
+        ),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP FUNCTION IF EXISTS pgexporter.column_stats();
+             CREATE FUNCTION pgexporter.column_stats() RETURNS {returns}
+             LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS '{body}'"
+        )))
+        .execute(db.pool())
+        .await?;
+        let payload = registry.collect_all(&admin).await?;
+        stats_source_is(&payload, database, "pg_stats")
+            .with_context(|| format!("{case}: the database keeps a statistics source"))?;
+        ensure!(
+            only_value(&payload, database, "pg_table_bloat_bytes", "relname=\"churn\"")? > 0.0,
+            "{case}: the database keeps its estimates"
+        );
+        ensure!(
+            helper_version(&payload, database)? == Some(0.0),
+            "{case}: the helper is reported as installed and unversioned"
+        );
+    }
+
+    // A newer helper may return more columns; this release keeps using it.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP FUNCTION pgexporter.column_stats();
+         CREATE FUNCTION pgexporter.column_stats() RETURNS TABLE ({HELPER_COLUMNS}, n_distinct pg_catalog.float4)
+         LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+         AS 'SELECT schemaname, tablename, attname, avg_width, null_frac, n_distinct FROM pg_catalog.pg_stats WHERE NOT inherited';
+         COMMENT ON FUNCTION pgexporter.column_stats() IS 'pg_exporter bloat helper v7'"
+    )))
+    .execute(db.pool())
+    .await?;
+    let payload = registry.collect_all(&admin).await?;
+    stats_source_is(&payload, database, "helper")?;
+    ensure!(helper_version(&payload, database)? == Some(7.0));
+    ensure!(
+        only_value(
+            &payload,
+            database,
+            "pg_table_bloat_bytes",
+            "relname=\"churn\""
+        )? > 0.0
+    );
+    db.cleanup().await
+}
+
+/// The probe and the estimate query are two statements, so a helper can change in
+/// between. Each SQLSTATE such a helper can produce must end in the `pg_stats` fallback,
+/// not in an error for the database. A helper with the right columns that raises the
+/// SQLSTATE stands in for the race.
+#[tokio::test]
+async fn helper_errors_at_query_time_fall_back_to_pg_stats() -> Result<()> {
+    let admin = common::create_test_pool().await?;
+    let db = common::IsolatedTestDatabase::new("bloat_helper_err").await?;
+    let database = db.database_name();
+    seed_churn(db.pool()).await?;
+    sqlx::query("CREATE SCHEMA pgexporter")
+        .execute(db.pool())
+        .await?;
+    let registry = bloat_registry()?;
+
+    for (sqlstate, meaning) in [
+        ("42703", "undefined_column"),
+        ("42804", "datatype_mismatch"),
+        ("42883", "undefined_function"),
+        ("42501", "insufficient_privilege"),
+        ("3F000", "invalid_schema_name"),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP FUNCTION IF EXISTS pgexporter.column_stats();
+             CREATE FUNCTION pgexporter.column_stats() RETURNS TABLE ({HELPER_COLUMNS})
+             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+             AS $$ BEGIN RAISE EXCEPTION 'simulated {meaning}' USING ERRCODE = '{sqlstate}'; END $$"
+        )))
+        .execute(db.pool())
+        .await?;
+        let payload = registry.collect_all(&admin).await?;
+        stats_source_is(&payload, database, "pg_stats")
+            .with_context(|| format!("{sqlstate} ({meaning}) must fall back to pg_stats"))?;
+        ensure!(
+            only_value(
+                &payload,
+                database,
+                "pg_table_bloat_bytes",
+                "relname=\"churn\""
+            )? > 0.0,
+            "{sqlstate} ({meaning}): the database keeps its estimates"
+        );
+    }
+
+    // Any other failure of the helper is still an error for this database, not a
+    // silent switch of source.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP FUNCTION pgexporter.column_stats();
+         CREATE FUNCTION pgexporter.column_stats() RETURNS TABLE ({HELPER_COLUMNS})
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+         AS $$ BEGIN RAISE EXCEPTION 'simulated division_by_zero' USING ERRCODE = '22012'; END $$"
+    )))
+    .execute(db.pool())
+    .await?;
+    let payload = registry.collect_all(&admin).await?;
+    ensure!(
+        samples(&payload, database, "pg_bloat_stats_source")?.is_empty(),
+        "an unrelated helper error must not be hidden behind pg_stats"
+    );
     db.cleanup().await
 }
