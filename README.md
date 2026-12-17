@@ -795,9 +795,12 @@ spec:
 ```
 
 While PostgreSQL is down the pod is not ready, and the exporter should still be scraped
-so that `pg_up 0` is recorded. Prometheus' Kubernetes service discovery also lists
-endpoints that are not ready (`__meta_kubernetes_endpoint_ready="false"`); check that your
-scrape configuration does not drop them.
+so that `pg_up 0` is recorded. Let Prometheus scrape the pod's own address: its Kubernetes
+service discovery also lists targets that are not ready and only labels them
+(`__meta_kubernetes_pod_ready` with `role: pod`, `__meta_kubernetes_endpoint_ready` with
+`role: endpoints`, `__meta_kubernetes_endpointslice_endpoint_conditions_ready` with
+`role: endpointslice`), so check that your relabeling does not drop them. A scrape sent
+to the Service's cluster IP does not reach a pod that is not ready.
 
 ## Systemd Boot Ordering
 
