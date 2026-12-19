@@ -1,9 +1,7 @@
 {
-  "name": "pg_exporter (DevPod, compose)",
-  "dockerComposeFile": [
-    "compose.yaml",
-    "compose.podman.yaml"
-  ],
+  "$schema": "https://raw.githubusercontent.com/devcontainers/spec/main/schemas/devContainer.schema.json",
+  "name": "pg_exporter",
+  "dockerComposeFile": "compose.yaml",
   "service": "app",
   "runServices": [
     "app",
@@ -12,16 +10,10 @@
   "workspaceFolder": "/workspaces/pg_exporter",
   "remoteUser": "vscode",
   "overrideCommand": false,
-  "features": {
-    "ghcr.io/devcontainers/features/common-utils:2": {
-      "installZsh": true,
-      "username": "vscode",
-      "upgradePackages": true
-    },
-    "ghcr.io/devcontainers/features/git:1": {},
-    "ghcr.io/duduribeiro/devcontainer-features/neovim:1": {
-      "version": "stable"
-    }
+  "remoteEnv": {
+    "PATH": "/home/vscode/.local/bin:/home/vscode/.local/share/mise/shims:${containerEnv:PATH}",
+    "SHELL": "/usr/bin/zsh",
+    "PG_EXPORTER_DOTFILES": "${localEnv:PG_EXPORTER_DOTFILES}"
   },
   "forwardPorts": [
     9432
@@ -29,18 +21,9 @@
   "portsAttributes": {
     "9432": {
       "label": "pg_exporter metrics",
-      "onAutoForward": "silent"
+      "onAutoForward": "notify"
     }
   },
   "postCreateCommand": "bash .devcontainer/postcreate.sh",
-  "postStartCommand": "bash .devcontainer/post-start.sh",
-  "customizations": {
-    "vscode": {
-      "extensions": [
-        "rust-lang.rust-analyzer",
-        "tamasfe.even-better-toml",
-        "vadimcn.vscode-lldb"
-      ]
-    }
-  }
+  "postStartCommand": "bash .devcontainer/post-start.sh"
 }

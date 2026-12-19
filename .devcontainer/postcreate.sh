@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-time provisioning for the pg_exporter dev container (DevPod postCreateCommand):
-# system deps, the latest stable Rust toolchain, and mise-managed tools (just,
-# postgres client). The postgres service runs as a compose sibling and is reached over the
-# network at postgres:5432 (see compose.yaml), so the app needs no container runtime
-# of its own.
+# One-time provisioning for the pg_exporter dev container (postCreateCommand, run by
+# sshpod when it creates the container): system deps, the latest stable Rust
+# toolchain, and mise-managed tools (just, neovim, postgres client). The postgres
+# service runs as a compose sibling and is reached over the network at postgres:5432
+# (see compose.yaml), so the app needs no container runtime of its own.
 
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 
@@ -26,14 +26,18 @@ sudo chown -R "$(id -u):$(id -g)" \
     /home/vscode/.cargo /home/vscode/.rustup 2>/dev/null || true
 
 # 2. System dependencies (rustls build, no OpenSSL needed; psql/pgbench come from
-#    the mise setup-postgres-client task below). zsh is provided by the common-utils
-#    devcontainer feature; make it the default shell for the slick prompt + dotfiles.
+#    the mise setup-postgres-client task below). No Dev Container Features are used:
+#    sshpod builds them for a Compose workspace only from a committed lockfile and
+#    with the Dev Container CLI on the host, and the host is meant to need nothing
+#    but Podman. git and the `vscode` user come with the image, zsh is installed
+#    here (and made the default shell for the slick prompt + dotfiles), and neovim
+#    comes from mise.toml. socat is what `sshpod forward` relays ports with.
 sudo apt-get update
-sudo apt-get install -y \
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
     build-essential ca-certificates curl delta dnsutils fd-find fzf git gnupg iputils-ping jq \
     libbz2-dev libcap2-bin libffi-dev liblzma-dev libnss3-tools libreadline-dev libsqlite3-dev \
-    libssl-dev luarocks make netcat-openbsd openssh-client pkg-config rsync \
-    tmux unzip wget xz-utils yq zip zlib1g-dev
+    libssl-dev luarocks make netcat-openbsd openssh-client pkg-config rsync socat \
+    tmux unzip wget xz-utils yq zip zlib1g-dev zsh
 
 command -v zsh >/dev/null 2>&1 && sudo chsh -s "$(command -v zsh)" vscode || true
 
@@ -102,8 +106,9 @@ mise run setup-tig || echo "setup-tig failed (optional, continuing)." >&2
 # 6. Warm the cargo cache.
 cargo fetch || true
 
-# 7. Dotfiles (chezmoi). Opt-in via DEVPOD_DOTFILES (forwarded by scripts/dev-up);
-#    defaults to the personal devpod dotfiles repo. Brings in shell config, the
+# 7. Dotfiles (chezmoi). The repository is PG_EXPORTER_DOTFILES, which
+#    devcontainer.json reads from the environment `scripts/dev-up` runs in; it
+#    defaults to the maintainer's container dotfiles. Brings in shell config, the
 #    slick prompt wiring, zinit, mise activation, nvim config, etc.
 #
 #    This whole step is best-effort: it must NEVER abort postCreate (which would
@@ -111,7 +116,7 @@ cargo fetch || true
 #    retry the chezmoi install, so a transient network hiccup doesn't skip dotfiles.
 apply_dotfiles() {
     set +e
-    dotfiles_repo="${DEVPOD_DOTFILES:-https://github.com/nbari/dotfiles-devpod.git}"
+    dotfiles_repo="${PG_EXPORTER_DOTFILES:-https://github.com/sshpod/dotfiles.git}"
     [ "$dotfiles_repo" != "" ] || {
         echo "No dotfiles repo configured; skipping."
         return 0

@@ -1,115 +1,142 @@
 #!/usr/bin/env sh
 set -eu
 
-# One-command dev setup for pg_exporter (compose-based devcontainer).
+# One-command dev setup for pg_exporter (compose-based Dev Container, run by sshpod).
 #
 # The dev container (`app`) AND its PostgreSQL service are defined in
-# .devcontainer/compose.yaml and brought up together by DevPod. The host only needs
-# podman (or docker) + devpod + Docker Compose v2. Works on Linux, macOS (podman
-# machine / Docker), and Linux Atomic (fedora-atomic).
+# .devcontainer/compose.yaml and brought up together by sshpod (https://www.sshpod.com).
+# The host only needs rootless Podman, a Compose backend for `podman compose`, and
+# sshpod: no Rust toolchain, no database, no packages to install. That is what this
+# is for: hosts such as Fedora Atomic. On a machine where you can install the tools,
+# work in the checkout directly (`just test`, see CONTRIBUTING.md).
 #
-# DevPod writes its managed SSH host entries to a dedicated file (~/.ssh/devpod) via
-# --ssh-config, instead of editing your main ~/.ssh/config. Add this line once to
-# ~/.ssh/config so ssh / VS Code can resolve the DevPod hosts:
+# Usage: scripts/dev-up [--recreate] [options passed to `sshpod up`]
 #
-#     Include ~/.ssh/devpod
+#   --recreate   Delete the workspace's containers and create them again. A Compose
+#                workspace takes configuration changes this way. The checkout and
+#                the named volumes (database, caches) are kept.
+#
+# Environment:
+#   PG_EXPORTER_SSHPOD_PROVIDER   sshpod provider to use (default: local, registered
+#                                 on first use). Name an SSH provider you added with
+#                                 `sshpod provider add` to run the workspace on a VM.
+#   PG_EXPORTER_SSHPOD_WORKSPACE  workspace name (default: pg-exporter).
+#   PG_EXPORTER_DOTFILES          chezmoi dotfiles repository applied on creation.
+#   GIT_USER_NAME, GIT_USER_EMAIL, GIT_SIGNING_KEY
+#                                 git identity and SSH signing key to configure.
 
 project_dir="$(
     unset CDPATH
     cd -- "$(dirname -- "$0")/.." && pwd
 )"
-# DevPod workspace ids allow only lowercase letters, numbers, and dashes (no
-# underscores), so use a dashed id even though the repo/compose project is pg_exporter.
-workspace_name="pg-exporter"
-ssh_config="${DEVPOD_SSH_CONFIG:-$HOME/.ssh/devpod}"
+provider_name="${PG_EXPORTER_SSHPOD_PROVIDER:-local}"
+workspace_name="${PG_EXPORTER_SSHPOD_WORKSPACE:-pg-exporter}"
 
-if ! command -v devpod >/dev/null 2>&1; then
-    echo "Error: devpod not found on host (https://devpod.sh)." >&2
+recreate=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --recreate | --rebuild)
+        recreate=true
+        shift
+        ;;
+    *)
+        break
+        ;;
+    esac
+done
+
+if ! command -v sshpod >/dev/null 2>&1; then
+    echo "Error: sshpod not found on host (https://www.sshpod.com)." >&2
     exit 1
 fi
 
-# podman machine on macOS needs a real XDG_RUNTIME_DIR.
-case "$(uname -s)" in
-Darwin)
-    case "${XDG_RUNTIME_DIR:-}" in
-    "" | /tmp/*) XDG_RUNTIME_DIR="${HOME}/.cache/xdg-runtime" ;;
-    esac
-    ;;
-*)
-    : "${XDG_RUNTIME_DIR:=/tmp/runtime-$(id -u)}"
-    ;;
-esac
-export XDG_RUNTIME_DIR
-mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
+provider_exists() {
+    sshpod provider list --output json 2>/dev/null |
+        grep -Fq "\"name\":\"$1\""
+}
 
-# DevPod's embedded docker/compose client resolves its endpoint from the docker CLI
-# *context* (e.g. a stale `orbstack` context whose daemon is not running), and it ignores
-# the provider's DOCKER_HOST option. The docker client honours the DOCKER_HOST *env var*
-# over the context, so — for this podman-first project — point DOCKER_HOST at the podman
-# socket when the caller has not set one. This makes `devpod up` target podman regardless
-# of the active docker context.
-#
-# podman serves the Docker-compatible API on this socket, so DevPod / docker-compose talk
-# to it transparently. Set DOCKER_HOST yourself to override (e.g. to use Docker Desktop).
-if [ -z "${DOCKER_HOST:-}" ] && command -v podman >/dev/null 2>&1; then
-    podman_host=""
-    case "$(uname -s)" in
-    Darwin | *_NT-* | MINGW* | MSYS* | CYGWIN*)
-        # podman runs in a VM; only `podman machine inspect` knows the host-side socket
-        # (e.g. /var/folders/.../podman-machine-default-api.sock).
-        machine_sock="$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null || true)"
-        [ -n "$machine_sock" ] && [ -S "$machine_sock" ] && podman_host="unix://${machine_sock}"
-        ;;
-    *)
-        # Rootless Linux podman socket locations.
-        for candidate in \
-            "${XDG_RUNTIME_DIR}/podman/podman.sock" \
-            "/run/user/$(id -u)/podman/podman.sock" \
-            "/run/podman/podman.sock"; do
-            if [ -S "$candidate" ]; then
-                podman_host="unix://${candidate}"
-                break
-            fi
-        done
-        ;;
-    esac
-
-    if [ -n "$podman_host" ]; then
-        export DOCKER_HOST="$podman_host"
-        echo "==> Using podman socket for DevPod: DOCKER_HOST=${DOCKER_HOST}"
+if ! provider_exists "$provider_name"; then
+    if [ "$provider_name" != "local" ]; then
+        echo "Error: sshpod provider '$provider_name' is not registered." >&2
+        echo "       Add it first, for example:" >&2
+        echo "         sshpod provider add $provider_name --type ssh --host user@host" >&2
+        exit 1
     fi
+    echo "==> Registering the sshpod provider 'local' (rootless Podman on this host)..."
+    sshpod provider add local --type local
 fi
 
-# Remind the user to wire up the dedicated DevPod ssh config (idempotent hint only;
-# we don't edit ~/.ssh/config for you).
-if [ "$ssh_config" = "$HOME/.ssh/devpod" ] &&
-    ! grep -qsE '^[[:space:]]*Include[[:space:]]+.*\.ssh/devpod' "$HOME/.ssh/config" 2>/dev/null; then
-    echo "Hint: add 'Include ~/.ssh/devpod' to ~/.ssh/config so ssh/VS Code can" >&2
-    echo "      resolve the DevPod hosts written by --ssh-config." >&2
+# Let the workspace use the SSH agent of this host, for git over SSH and SSH commit
+# signing. sshpod relays it into the container: it only lists keys and signs, and
+# the keys stay here. Without an agent the workspace still works, unsigned.
+agent_sock="${SSH_AUTH_SOCK:-}"
+if [ ! -S "$agent_sock" ] && [ -S "${HOME}/.1password/agent.sock" ]; then
+    agent_sock="${HOME}/.1password/agent.sock"
 fi
-
-set -- --ide none --id "$workspace_name" --ssh-config "$ssh_config" "$@"
-
-# Optional 1Password SSH agent passthrough (for git signing inside the container).
-agent_sock="${HOME}/.1password/agent.sock"
+agent_flag=""
 if [ -S "$agent_sock" ]; then
     export SSH_AUTH_SOCK="$agent_sock"
+    agent_flag="--forward-agent"
+else
+    echo "Note: no SSH agent socket found; git signing and git over SSH will not work inside." >&2
 fi
 
-# Forward git identity and dotfiles settings so commits and shell setup work inside
-# the container. Do not forward GitHub tokens by default; the normal workflow does
-# not need them, and keeping secrets out of command arguments is safer.
-for var in GIT_USER_NAME GIT_USER_EMAIL GIT_SIGNING_KEY DEVPOD_DOTFILES; do
-    eval "value=\${$var:-}"
-    if [ "$value" != "" ]; then
-        set -- "$@" --init-env "$var=$value" --workspace-env "$var=$value"
-    fi
-done
+cd -- "$project_dir"
 
-echo "==> Launching the pg_exporter workspace (app + postgres) via DevPod..."
-devpod up "$project_dir" "$@"
+if [ "$recreate" = "true" ] &&
+    sshpod status "$workspace_name" --provider "$provider_name" >/dev/null 2>&1; then
+    echo "==> Deleting the workspace containers (checkout and volumes are kept)..."
+    sshpod delete "$workspace_name" --provider "$provider_name"
+fi
+
+echo "==> Starting the pg_exporter workspace (app + postgres) with sshpod..."
+# shellcheck disable=SC2086 # agent_flag is one word or nothing
+sshpod up "$workspace_name" --provider "$provider_name" $agent_flag "$@"
+
+# Git identity and signing key, when given. `--env NAME` passes the variable from
+# this environment, so the values are not on a command line.
+#
+# GIT_SIGNING_KEY is a PUBLIC key, written out ("ssh-ed25519 AAAA..."), or the path of
+# a public key file. A path as `user.signingkey` often has it names the private key:
+# that file is never read here, its `.pub` neighbour is. The private key stays on this
+# host and signs through the forwarded agent.
+signing_key="${GIT_SIGNING_KEY:-}"
+if [ "$signing_key" != "" ]; then
+    case "$signing_key" in
+    ssh-* | ecdsa-* | sk-*) ;;
+    *)
+        public_key_file="$signing_key"
+        case "$public_key_file" in
+        *.pub) ;;
+        *) public_key_file="${public_key_file}.pub" ;;
+        esac
+        signing_key=""
+        if [ -f "$public_key_file" ]; then
+            IFS= read -r signing_key <"$public_key_file" || true
+        fi
+        ;;
+    esac
+    case "$signing_key" in
+    ssh-* | ecdsa-* | sk-*)
+        GIT_SIGNING_KEY="$signing_key"
+        export GIT_SIGNING_KEY
+        ;;
+    *)
+        echo "Note: GIT_SIGNING_KEY is not a public key or the path of one; signing is not configured." >&2
+        unset GIT_SIGNING_KEY
+        ;;
+    esac
+fi
+set --
+if [ "${GIT_USER_NAME:-}" != "" ]; then set -- "$@" --env GIT_USER_NAME; fi
+if [ "${GIT_USER_EMAIL:-}" != "" ]; then set -- "$@" --env GIT_USER_EMAIL; fi
+if [ "${GIT_SIGNING_KEY:-}" != "" ]; then set -- "$@" --env GIT_SIGNING_KEY; fi
+if [ $# -gt 0 ]; then
+    sshpod exec "$workspace_name" --provider "$provider_name" "$@" -- \
+        sh .devcontainer/configure-git.sh
+fi
 
 echo "==> Done. Enter the workspace:"
 echo "      scripts/dev-ssh"
-echo "      # or: devpod ssh ${workspace_name} --workdir /workspaces/pg_exporter"
+echo "      # or: sshpod ssh ${workspace_name} --provider ${provider_name} --forward-agent --git-identity"
 echo "    Inside, run:  just test"

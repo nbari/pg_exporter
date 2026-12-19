@@ -1,9 +1,11 @@
 #!/usr/bin/env sh
 set -eu
 
-# Apply git identity/signing forwarded by scripts/dev-up. These are optional so
-# contributors can use their own dotfiles or git config without this script
-# overwriting anything unless the corresponding environment variable is present.
+# Apply the git identity and signing settings that scripts/dev-up forwards
+# (GIT_USER_NAME, GIT_USER_EMAIL, GIT_SIGNING_KEY). Every one is optional: without
+# the variable, the matching setting is left as your dotfiles or `git config` made
+# it. sshpod itself never writes git configuration; `sshpod ssh --git-identity`
+# supplies a missing user.name and user.email for one session without this script.
 
 if [ "${GIT_USER_NAME:-}" != "" ]; then
     git config --global --replace-all user.name "$GIT_USER_NAME"
@@ -13,17 +15,39 @@ if [ "${GIT_USER_EMAIL:-}" != "" ]; then
     git config --global --replace-all user.email "$GIT_USER_EMAIL"
 fi
 
+# sshpod forwards the client's SSH agent through a socket of its own and names it
+# in SSH_AUTH_SOCK for the session. Dotfiles often point IdentityAgent at a socket
+# that exists on the workstation only, so tell git's ssh to use the session's agent.
+git config --global --replace-all core.sshCommand "ssh -o IdentityAgent=SSH_AUTH_SOCK"
+
 signing_key="${GIT_SIGNING_KEY:-}"
 if [ "$signing_key" = "" ]; then
     signing_key="$(git config --global --get user.signingkey 2>/dev/null || true)"
 fi
 
+# Only a public key, written out, is configured: the private key never belongs in the
+# container, and a path names a file of another machine.
+case "$signing_key" in
+ssh-* | ecdsa-* | sk-*) ;;
+"") ;;
+*)
+    echo "configure-git: the signing key is not a public key (ssh-ed25519 AAAA...); signing is not configured." >&2
+    signing_key=""
+    ;;
+esac
+case "$signing_key" in
+*"PRIVATE KEY"* | *"
+"*)
+    echo "configure-git: refusing a signing key that is not one line of public key." >&2
+    signing_key=""
+    ;;
+esac
+
 if [ "$signing_key" != "" ]; then
     git config --global --replace-all gpg.format ssh
-    # DevPod may install `gpg.ssh.program=devpod-ssh-signature`, but Git's SSH
-    # commit signing invokes helpers with OpenSSH `ssh-keygen -Y` style flags.
-    # The forwarded SSH agent already exposes the signing key, so force Git to
-    # use the native OpenSSH signer instead of DevPod's incompatible helper.
+    # Sign with OpenSSH's own ssh-keygen, which asks the forwarded agent for the
+    # signature. A helper named by dotfiles (a 1Password binary, for example) is
+    # not installed in the container.
     git config --global --replace-all gpg.ssh.program "$(command -v ssh-keygen || printf '%s' ssh-keygen)"
     git config --global --replace-all user.signingkey "$signing_key"
     git config --global --replace-all commit.gpgsign true
@@ -32,12 +56,4 @@ if [ "$signing_key" != "" ]; then
     mkdir -p "$(dirname "$allowed_signers")"
     printf '%s %s\n' "${GIT_USER_EMAIL:-$(git config --global --get user.email 2>/dev/null || printf '%s' '*')}" "$signing_key" >"$allowed_signers"
     git config --global --replace-all gpg.ssh.allowedSignersFile "$allowed_signers"
-
-    # DevPod re-injects `gpg.ssh.program=devpod-ssh-signature` into the GLOBAL
-    # config on every connect, after this script has run. Pin the native signer
-    # at the repository level as well: local config always wins and DevPod
-    # never rewrites it.
-    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        git config --replace-all gpg.ssh.program "$(command -v ssh-keygen || printf %s ssh-keygen)"
-    fi
 fi

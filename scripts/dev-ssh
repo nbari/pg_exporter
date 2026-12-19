@@ -1,25 +1,40 @@
 #!/usr/bin/env sh
 set -eu
 
-# Enter or run a command in the pg_exporter DevPod workspace.
+# Enter the pg_exporter sshpod workspace, or run a command in it.
 #
-# DevPod v0.6.x accepts --ssh-config on `devpod up`, not on `devpod ssh`.
-# This wrapper keeps the working directory and command syntax consistent.
+#   scripts/dev-ssh                 open a shell in the workspace
+#   scripts/dev-ssh 'just test'     run a shell command there and return its status
+#
+# The workspace must be running: start it with scripts/dev-up. The session gets the
+# SSH agent of this host (when there is one) and, for a missing git user.name and
+# user.email, the ones of this host's global git configuration.
 
-workspace_name="${PG_EXPORTER_DEVPOD_ID:-pg-exporter}"
-workspace_dir="${PG_EXPORTER_DEVPOD_WORKDIR:-/workspaces/pg_exporter}"
+provider_name="${PG_EXPORTER_SSHPOD_PROVIDER:-local}"
+workspace_name="${PG_EXPORTER_SSHPOD_WORKSPACE:-pg-exporter}"
 
-if ! command -v devpod >/dev/null 2>&1; then
-    echo "Error: devpod not found on host (https://devpod.sh)." >&2
+if ! command -v sshpod >/dev/null 2>&1; then
+    echo "Error: sshpod not found on host (https://www.sshpod.com)." >&2
     exit 1
 fi
 
-if [ "$#" -eq 0 ]; then
-    exec devpod --silent ssh "$workspace_name" --workdir "$workspace_dir"
+agent_sock="${SSH_AUTH_SOCK:-}"
+if [ ! -S "$agent_sock" ] && [ -S "${HOME}/.1password/agent.sock" ]; then
+    agent_sock="${HOME}/.1password/agent.sock"
+fi
+agent_flag="--no-forward-agent"
+if [ -S "$agent_sock" ]; then
+    export SSH_AUTH_SOCK="$agent_sock"
+    agent_flag="--forward-agent"
 fi
 
+if [ "$#" -eq 0 ]; then
+    exec sshpod ssh "$workspace_name" --provider "$provider_name" \
+        "$agent_flag" --git-identity
+fi
+
+# One shell command, as with `ssh host 'command'`: sshpod exec runs its arguments
+# directly, so the shell is named here.
 command_string="$*"
-exec devpod --silent ssh "$workspace_name" \
-    --workdir "$workspace_dir" \
-    --start-services=false \
-    --command "$command_string"
+exec sshpod exec "$workspace_name" --provider "$provider_name" \
+    "$agent_flag" --git-identity -- sh -c "$command_string"

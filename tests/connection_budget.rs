@@ -69,7 +69,7 @@ async fn container_endpoint(container: &ContainerAsync<GenericImage>) -> Result<
 /// Resolve the `PostgreSQL` server this test runs against.
 ///
 /// Prefers a dedicated testcontainers instance (deterministic, isolated). When no
-/// container runtime socket is available — for example inside the compose devpod,
+/// container runtime socket is available — for example inside the compose dev container,
 /// which already runs a trusted local `postgres` sidecar — fall back to the server
 /// from `PG_EXPORTER_DSN` (validated by `common::get_test_dsn`, so the localhost /
 /// trusted-compose guard still applies). Returns `Ok(None)` when the test should skip.
@@ -109,7 +109,7 @@ async fn resolve_admin_server(
 }
 
 /// Remove every cluster-level object this test creates so it can run repeatedly
-/// against a shared, long-lived server (the devpod `postgres` sidecar) and leave
+/// against a shared, long-lived server (the dev container's `postgres` sidecar) and leave
 /// no residue: role, budget databases, lock-target table, and the CONNECT revoke
 /// on the default database are all restored.
 async fn cleanup_budget_state(admin: &mut PgConnection) -> Result<()> {

@@ -1,25 +1,30 @@
-# pg_exporter DevPod / Dev Containers workspace
+# pg_exporter Dev Container workspace (sshpod)
 
-A **portable contributor setup** based on [DevPod](https://devpod.sh) and the
-[Dev Containers](https://containers.dev) spec. The default `scripts/dev-up` path is
-optimized for a local rootless podman/Docker host, with Linux Atomic
-(e.g. fedora-atomic) as the main target. A portable config is also provided for
-Docker/remote providers that should not load local-only Podman and 1Password mounts.
+A contributor setup for **hosts where you cannot install packages**, such as Fedora
+Atomic: everything runs in rootless Podman containers, started by
+[sshpod](https://www.sshpod.com) from the [Dev Containers](https://containers.dev)
+configuration in this directory.
+
+On a machine where the Rust toolchain, `just` and Podman are installed, you do not
+need any of this: work in the checkout directly (`just postgres`, `just test`), as
+[CONTRIBUTING.md](../CONTRIBUTING.md) describes. Both ways run the same commands;
+only the place differs.
 
 ## Design: one self-contained compose stack
 
-The devcontainer is **Docker Compose-based**: a single compose project
-(`compose.yaml`) defines the **app** dev container *and* the **postgres** service it
-needs. `devpod up` brings both up together, so the environment is fully
-self-contained — no host-side database or dependency management.
+The devcontainer is **Compose-based**: a single compose project (`compose.yaml`)
+defines the **app** dev container *and* the **postgres** service it needs.
+`sshpod up` brings both up together, so the environment is fully self-contained — no
+host-side database or dependency management.
 
 ```
-   host: podman (or docker) + devpod + docker compose v2
-     │  devpod up .
+   host: podman + a Compose backend for `podman compose` + sshpod
+     │  scripts/dev-up   (sshpod up pg-exporter --provider local)
      ▼
- ┌──────────── compose project "pg_exporter" ────────────┐
+ ┌──────────── compose project (named by sshpod) ────────┐
  │  app  (service "app", user vscode)                    │
  │   └─ rust + mise (just, postgres client, cargo-edit)  │
+ │   └─ this checkout at /workspaces/pg_exporter         │
  │                                                       │
  │  postgres:5432  (pg_stat_statements preloaded)        │
  └───────────────────────────────────────────────────────┘
@@ -42,108 +47,162 @@ toolbox, no `:Z`, and no `PGBENCH_INIT_STEPS` override.
 
 | File | Purpose |
 | --- | --- |
-| `compose.yaml` | The stack: `app` + `postgres` (pg_stat_statements preloaded). |
-| `compose.podman.yaml` | Local override: `userns_mode: keep-id` so the bind-mounted workspace stays editable as `vscode` under rootless podman. |
-| `devcontainer.json` | Local compose-based devcontainer (`compose.yaml` + podman override). |
-| `devcontainer.portable.json` | Portable compose-based devcontainer (`compose.yaml` only). |
+| `devcontainer.json` | What sshpod reads: the compose file, the `app` service, the hooks, the forwarded port. |
+| `compose.yaml` | The stack: `app` + `postgres` (pg_stat_statements preloaded), and the on-demand `prometheus` + `grafana`. |
 | `init-db.sql` | First-boot SQL: `CREATE EXTENSION pg_stat_statements`. |
-| `postcreate.sh` | One-time provisioning: latest stable Rust, system deps, `mise install`, dotfiles. |
+| `postcreate.sh` | One-time provisioning: system packages, latest stable Rust, `mise install`, dotfiles. |
 | `post-start.sh` | Every start: wait for postgres, seed the test DB. |
+| `configure-git.sh` | Git identity and SSH commit signing through the forwarded agent. |
+| `../scripts/dev-up` | Host helper: registers the `local` provider on first use and runs `sshpod up`. |
 | `../scripts/dev-ssh` | Host helper for entering or running commands in `/workspaces/pg_exporter`. |
-
-The host entrypoint `../scripts/dev-up` wraps `devpod up` with the right flags
-(`--ssh-config`, git identity forwarding, and `DEVPOD_DOTFILES`).
 
 Rust comes from the `devcontainers/rust` base image. `postcreate.sh` explicitly
 updates and selects the latest stable toolchain whenever the workspace is created or
 recreated, instead of relying on the image-bundled default. The remaining developer
-tools are declared in [`../mise.toml`](../mise.toml) (just, cargo-edit, the
+tools are declared in [`../mise.toml`](../mise.toml) (just, neovim, cargo-edit, the
 [slick](https://github.com/nbari/slick) prompt, tree-sitter, and the postgres client
-task). Neovim is installed via a devcontainer feature, and `postcreate.sh` applies
-your dotfiles with [chezmoi](https://chezmoi.io) (repo from `DEVPOD_DOTFILES`, default
-`https://github.com/nbari/dotfiles-devpod.git`) so the shell, prompt, and nvim config
-match your host. `zsh` is the default shell.
+task). `postcreate.sh` applies dotfiles with [chezmoi](https://chezmoi.io) (repository
+from `PG_EXPORTER_DOTFILES`, default `https://github.com/nbari/dotfiles-devpod.git`) so
+the shell, prompt, and nvim config match your host. `zsh` is the default shell.
+
+No Dev Container Features are used. sshpod builds Features for a Compose workspace
+only from a committed, digest-pinned lockfile and with the Dev Container CLI
+installed on the host, and this setup is meant for hosts that have nothing but
+Podman. What the Features installed before now comes from `postcreate.sh` (zsh, the
+system packages) and `mise.toml` (neovim).
+
+Three things that an image-based sshpod workspace does by itself are stated in
+`compose.yaml` here, because sshpod leaves Compose services as the file defines them:
+
+- **User mapping**: `userns_mode: "keep-id:uid=1000,gid=1000"` maps the account that
+  runs rootless Podman to `vscode` in the container, so the checkout is writable
+  inside and the files created there are yours outside. It needs rootless Podman.
+- **SELinux**: `security_opt: label=disable` on each service. sshpod's `--allow`
+  approvals do not apply to Compose service settings; review `compose.yaml` instead.
+- **The checkout mount** is the exception: sshpod adds it to `app` at
+  `/workspaces/pg_exporter`, and picks the compose project and container names.
+  Do not add a workspace volume or a `container_name` to `compose.yaml`.
+
+## Requirements on the host
+
+- Rootless [Podman](https://podman.io).
+- A Compose backend that `podman compose` can run. sshpod is tested with Docker
+  Compose v2; `podman compose version` shows which one Podman found.
+- [sshpod](https://github.com/sshpod/sshpod/releases) 0.9.0 or later. The release
+  page has a static binary, and `.rpm`/`.deb` packages; with
+  [mise](https://mise.jdx.dev): `mise use -g github:sshpod/sshpod`.
+
+`sshpod doctor --provider local` checks the host, and `sshpod check` in the checkout
+checks this configuration without starting anything.
 
 ## Usage
 
-### Local (Linux / macOS / fedora-atomic)
-
 ```bash
-scripts/dev-up               # build + start the stack, exec-ready
-scripts/dev-up --recreate    # recreate it and update Rust to latest stable
+scripts/dev-up               # start the stack (app + postgres); first run provisions it
 scripts/dev-ssh              # shell in as vscode, in /workspaces/pg_exporter
 # inside the container:
 just test                    # runs against the postgres service (no host DB needed)
 ```
 
-`scripts/dev-up` runs `devpod up . --ide none --id pg-exporter --ssh-config
-"$HOME/.ssh/devpod"`, forwards your git identity and optional `DEVPOD_DOTFILES`,
-and uses the host 1Password SSH agent when present. Plain `devpod up .` works too
-for the local config.
+```bash
+scripts/dev-ssh 'just test'  # one command, without an interactive shell
+scripts/dev-up --recreate    # new containers; also updates Rust to latest stable
+```
 
-If you manage identity in `.envrc`, load it before starting DevPod:
+`scripts/dev-up` registers an sshpod provider named `local` the first time
+(`sshpod provider add local --type local`), then runs
+`sshpod up pg-exporter --provider local --forward-agent` from the checkout. The plain
+sshpod commands work too:
 
 ```bash
-export GIT_USER_NAME="nbari"
-export GIT_USER_EMAIL="nbari@tequila.io"
-export GIT_SIGNING_KEY="ssh-ed25519 ..."
+sshpod status pg-exporter --provider local
+sshpod ssh pg-exporter --provider local --forward-agent --git-identity
+sshpod exec pg-exporter --provider local -- cargo test --lib
+sshpod down pg-exporter --provider local       # stop, keep everything
+sshpod delete pg-exporter --provider local     # remove the containers, keep the volumes
+```
+
+The first `up` takes several minutes: it pulls the images, installs packages, and
+builds the cargo tools listed in `mise.toml`. The toolchains, caches, build output
+and the database live in named volumes, so a recreated workspace is fast.
+
+### Changing the configuration
+
+sshpod refuses to start a Compose workspace whose `compose.yaml` changed since its
+containers were created. Apply such a change with `scripts/dev-up --recreate`
+(`sshpod delete`, then `sshpod up`). The named volumes are kept, and `postcreate.sh`
+runs again in the new `app` container, which takes about a minute.
+
+The session settings of `devcontainer.json` (`remoteEnv`, `forwardPorts`) apply to
+the next `sshpod ssh`, `exec` or `forward` without that. Its hooks run when a
+container is created (`postCreateCommand`) or started (`postStartCommand`).
+
+### Git identity and commit signing
+
+sshpod relays the SSH agent of the host into the workspace when asked
+(`--forward-agent`): it can list keys and sign, and the keys stay on the host. The
+helper scripts pass the flag when `SSH_AUTH_SOCK` names a socket, and fall back to
+the 1Password agent socket (`~/.1password/agent.sock`) when it does not.
+
+`scripts/dev-ssh` also passes `--git-identity`, which supplies a missing `user.name`
+and `user.email` from the host's global git configuration for that session. To write
+the identity and an SSH signing key into the workspace's git configuration instead,
+export them before `scripts/dev-up` (an `.envrc` is a good place):
+
+```bash
+export GIT_USER_NAME="Your Name"
+export GIT_USER_EMAIL="you@example.com"
+export GIT_SIGNING_KEY="ssh-ed25519 AAAA..."   # the PUBLIC key, or the path of its file
 scripts/dev-up
 ```
 
-When those variables are present, the workspace configures:
+`configure-git.sh` then sets `user.name`, `user.email`, `gpg.format ssh`,
+`gpg.ssh.program` (OpenSSH's `ssh-keygen`), `user.signingkey` and `commit.gpgsign`.
+This repository expects signed commits, so set these, or commit from the host.
+
+`GIT_SIGNING_KEY` is only ever a public key. Given a path, `scripts/dev-up` reads the
+`.pub` file next to it, never the private key, which does not leave the host. The
+signature is made by the host's agent, so the key has to be loaded there (`ssh-add -l`
+lists it); a key that git on the host reads from a file is not enough, and a commit in
+the workspace then fails with `Couldn't find key in agent`.
+
+### Reaching the exporter from the host
+
+The exporter listens on port 9432 inside `app`. Nothing is published on the host;
+`sshpod forward` relays the port while it runs:
 
 ```bash
-git config --global user.name "$GIT_USER_NAME"
-git config --global user.email "$GIT_USER_EMAIL"
-git config --global gpg.format ssh
-git config --global gpg.ssh.program "$(command -v ssh-keygen)"
-git config --global user.signingkey "$GIT_SIGNING_KEY"
-git config --global commit.gpgsign true
+sshpod forward pg-exporter --provider local             # forwardPorts: 9432
+sshpod forward pg-exporter --provider local 19432:9432  # or pick the local port
+curl -s http://127.0.0.1:9432/metrics | head
 ```
 
-Or in VS Code: **Dev Containers: Reopen in Container**.
+Without a mapping, sshpod prints the address it listens on; when 9432 is taken on the
+host it picks a free port.
 
-#### SSH config (`--ssh-config`)
+### On another machine (SSH provider)
 
-DevPod writes its managed SSH host entries to a **dedicated file** (`~/.ssh/devpod`)
-instead of editing your main `~/.ssh/config`. Add this line **once** to
-`~/.ssh/config` so `ssh` and VS Code Remote-SSH can resolve the DevPod hosts:
-
-```
-Include ~/.ssh/devpod
-```
-
-Override the path with `DEVPOD_SSH_CONFIG=/path/to/file scripts/dev-up`.
-`--ssh-config` is a `devpod up` option in DevPod v0.6.x; use `scripts/dev-ssh` or
-`devpod ssh pg-exporter --workdir /workspaces/pg_exporter` to enter the workspace.
-
-> **Local-focused.** This config targets a local container runtime (rootless
-> podman / Docker Desktop). `compose.podman.yaml` applies `userns_mode: keep-id`
-> and binds the host 1Password agent, which are local-only — running this exact
-> config against a remote (docker) DevPod provider would not work as-is. Use
-> `devcontainer.portable.json` for that path.
-
-### Portable / remote provider
-
-Use the portable config when the provider should not load local-only rootless
-Podman or 1Password settings:
+sshpod can also run the workspace on a Linux VM over SSH. Register the machine once
+and name the provider:
 
 ```bash
-devpod up . --devcontainer-path .devcontainer/devcontainer.portable.json \
-  --ide none --id pg-exporter
-devpod ssh pg-exporter --workdir /workspaces/pg_exporter
+sshpod provider add vm --type ssh --host user@vm
+PG_EXPORTER_SSHPOD_PROVIDER=vm scripts/dev-up
+PG_EXPORTER_SSHPOD_PROVIDER=vm scripts/dev-ssh
 ```
 
-The portable config still starts `app` + `postgres`; it only omits
-`compose.podman.yaml`.
+sshpod clones the repository on that machine (from this checkout's `origin`) and
+starts the same stack there, so the VM needs Podman, a Compose backend, Git, and
+read access to the repository. `${localEnv:...}` values in `devcontainer.json`, such
+as `PG_EXPORTER_DOTFILES`, are read from the VM's environment in that case.
 
 ## Dashboards (Prometheus + Grafana) — on-demand
 
 The devcontainer can run the full observability stack so you can iterate on
 `grafana/dashboard.json` end-to-end. Prometheus and Grafana are defined in
-`compose.yaml` behind the **`observability` compose profile**, so a plain
-`devpod up` (which starts only `app` + `postgres`) stays lean — they are **not**
-started by default.
+`compose.yaml` behind the **`observability` compose profile**, so `scripts/dev-up`
+(which starts only `app` + `postgres`) stays lean — they are **not** started by
+default.
 
 ```bash
 # inside the container: run the exporter so app:9432 has data
@@ -176,8 +235,9 @@ Why this is the agnostic approach:
   (`updateIntervalSeconds: 10`), so editing the JSON **hot-reloads in Grafana within
   ~10s — no image rebuild, no restart**.
 
-`just metrics-dev` (via `scripts/metrics-dev`) discovers the project name DevPod
-created and attaches Prometheus/Grafana to that exact network. Note Grafana/Prometheus
+`just metrics-dev` (via `scripts/metrics-dev`) discovers the compose project sshpod
+created and attaches Prometheus/Grafana to that exact network. It needs `just` on the
+host; without it, run `./scripts/metrics-dev up` and `./scripts/metrics-dev down`. Note Grafana/Prometheus
 publish host ports `3000`/`9090`, so stop the host-side bundled `just metrics` first if
 it is running (it uses the same ports).
 

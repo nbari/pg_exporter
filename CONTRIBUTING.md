@@ -13,11 +13,11 @@ just postgres
 just test
 ```
 
-> **Prefer a zero-setup environment?** The repo ships a compose-based
-> [Dev Container](.devcontainer/README.md) (Rust + PostgreSQL with
-> `pg_stat_statements`). With [DevPod](https://devpod.sh): `scripts/dev-up`, then
-> `just test` inside — works on Linux, macOS, and fedora-atomic with no host
-> database. See [`.devcontainer/README.md`](.devcontainer/README.md).
+> **On a host where you cannot install packages** (Fedora Atomic and similar)? The
+> repo ships a compose-based [Dev Container](.devcontainer/README.md) (Rust +
+> PostgreSQL with `pg_stat_statements`), run with [sshpod](https://www.sshpod.com):
+> `scripts/dev-up`, then `just test` inside. The host needs only Podman, a Compose
+> backend and sshpod. See [`.devcontainer/README.md`](.devcontainer/README.md).
 
 ---
 
@@ -74,8 +74,8 @@ PG_EXPORTER_DSN="postgresql://postgres:postgres@localhost:5432/postgres" cargo t
 
 **Important:** Tests always run against **local PostgreSQL** on `localhost:5432`, not remote databases. The `just test` command handles this automatically, even if you have `PG_EXPORTER_DSN` set in `.envrc`.
 
-Inside DevPod, use its bundled `postgres:5432` service and provided environment
-instead of starting a second host database.
+Inside the sshpod workspace, use its bundled `postgres:5432` service and provided
+environment instead of starting a second database.
 
 ### Optional Telemetry
 
@@ -95,7 +95,7 @@ and local logging must remain available without that feature. Prometheus metrics
 are not part of the optional telemetry stack.
 
 `just clippy` checks default and all-feature configurations; `just test` runs both
-test suites. When running Cargo directly inside DevPod:
+test suites. When running Cargo directly inside the sshpod workspace:
 
 ```sh
 cargo fmt --all -- --check
@@ -107,7 +107,7 @@ cargo test --locked --features telemetry
 
 #### Telemetry Footprint
 
-Local comparison on 2026-09-19, x86_64 GNU/Linux in DevPod, Rust 1.98.1,
+Local comparison on 2026-09-19, x86_64 GNU/Linux in the dev container, Rust 1.98.1,
 PostgreSQL 18.4, the same lockfile and release profile (fat LTO, one codegen unit,
 stripped symbols):
 

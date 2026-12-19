@@ -19,7 +19,7 @@ def main():
 
     host = os.environ.get("PG_HOST", "localhost")
     if host not in {"localhost", "127.0.0.1", "::1", "postgres"}:
-        parser.error("use localhost or the DevPod postgres service")
+        parser.error("use localhost or the dev container's postgres service")
     connection = ["-h", host, "-p", os.environ.get("PG_PORT", "5432"), "-U", "postgres"]
     env = os.environ.copy()
     env.pop("PGHOSTADDR", None)

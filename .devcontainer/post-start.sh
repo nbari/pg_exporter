@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# Runs on every container start (DevPod postStartCommand). Best-effort: it must not
-# fail `devpod up`. Waits for the postgres sibling to be ready and seeds the local
-# test database (pgbench data + pg_stat_statements) so `just test` is ready to go.
+# Runs on every container start (postStartCommand, run by sshpod). Best-effort: it
+# must not fail `sshpod up`. Waits for the postgres sibling to be ready and seeds the
+# local test database (pgbench data + pg_stat_statements) so `just test` is ready to go.
 
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 cd /workspaces/pg_exporter 2>/dev/null || exit 0
 
-# Re-apply optional git identity/signing on every start so updates to forwarded
-# DevPod workspace env are reflected without rebuilding the container.
+# Re-apply the git settings on every start: a container that was stopped and
+# started again keeps its home directory, but dotfiles may have changed them.
 sh .devcontainer/configure-git.sh || true
 
 PG_HOST="${PG_HOST:-postgres}"

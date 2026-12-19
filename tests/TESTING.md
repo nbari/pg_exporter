@@ -246,7 +246,7 @@ validation. To measure the catalog query separately, run `just bench-bloat`
 benchmark creates and removes a disposable database, with two B-tree indexes
 and 40 rows per heap. It reports median execution time and maximum temporary
 blocks written across five warm runs as both `postgres` and `pg_monitor`.
-Inside DevPod, use `PG_HOST=postgres just bench-bloat`. Fixture creation,
+Inside the sshpod workspace, use `PG_HOST=postgres just bench-bloat`. Fixture creation,
 connection setup, and Prometheus/Grafana timings are outside the measurement.
 
 ## Index and Permit Timing Regressions
@@ -262,14 +262,15 @@ in `tests/collectors/index/reference.sql`, checks exactly one session and one he
 per non-default database, and exercises permissions, retirement, and top-level timing labels.
 The workload must actually produce scans and invalid indexes before assertions run.
 
-CI runs it at both connection limits on every PostgreSQL matrix version. To repeat in DevPod:
+CI runs it at both connection limits on every PostgreSQL matrix version. To repeat in the
+sshpod workspace:
 
 ```sh
 PG_EXPORTER_TEST_DB_CONCURRENCY=1 cargo test --test index_scrape
 PG_EXPORTER_TEST_DB_CONCURRENCY=2 cargo test --test index_scrape
 ```
 
-Use the compose `PG_EXPORTER_DSN` inside DevPod; on the host explicitly set the local test
+Use the compose `PG_EXPORTER_DSN` inside the workspace; on the host explicitly set the local test
 DSN as above. Permit timing unit tests use a paused clock and controlled semaphore admission
 to verify attribution, concurrent waits, cancellation, and release without timing thresholds.
 The dashboard fixture also creates a non-default database so permit metrics are tested on a
@@ -340,7 +341,8 @@ the recorded status on successful, client-error, and server-error responses.
 These tracing regression tests run in **both** feature configurations: local
 request correlation must not depend on the optional OTLP exporter.
 
-Run inside DevPod against its compose PostgreSQL service:
+Run on the host against `localhost:5432`, or inside the sshpod workspace against its compose
+PostgreSQL service:
 
 ```sh
 cargo test --locked --lib
@@ -369,7 +371,7 @@ cargo test --locked --test telemetry
 cargo test --locked --features telemetry --test telemetry
 ```
 
-Use the local test database (the compose `postgres` service inside DevPod).
+Use the local test database (the compose `postgres` service inside the sshpod workspace).
 Binary integration tests must use `CARGO_BIN_EXE_pg_exporter`, not a nested
 `cargo build`, which could silently replace the selected feature configuration.
 

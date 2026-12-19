@@ -935,26 +935,24 @@ the `vacuum` collector has two files: `progress.rs` and `stats.rs`, this allows
 for better organization and separation of concerns within the collector and
 better testability. (or that is the plan).
 
-## Dev Container (DevPod / Dev Containers)
+## Dev Container (sshpod)
 
-For a zero-setup, reproducible environment, the repo ships a compose-based
-[Dev Container](https://containers.dev) under [`.devcontainer/`](.devcontainer/). It
+On a host where you cannot install packages (Fedora Atomic and similar), the repo
+ships a compose-based [Dev Container](https://containers.dev) under
+[`.devcontainer/`](.devcontainer/), run with [sshpod](https://www.sshpod.com). It
 bundles the Rust toolchain and a PostgreSQL service (with `pg_stat_statements`
-preloaded), so `just test` works out of the box on **Linux, macOS, and Linux Atomic**
-(e.g. fedora-atomic), locally or on a remote VM — no host database or container
-plumbing required.
-
-With [DevPod](https://devpod.sh):
+preloaded), so `just test` works with nothing on the host but rootless Podman, a
+Compose backend and sshpod, locally or on a remote VM.
 
 ```bash
-scripts/dev-up                                          # build + start app + postgres
+scripts/dev-up                                          # start app + postgres
 scripts/dev-ssh                                         # shell in as vscode
 just test                                               # runs against the postgres service
 ```
 
-Or open the folder in VS Code and choose **Dev Containers: Reopen in Container**.
-See [`.devcontainer/README.md`](.devcontainer/README.md) for details (including the
-`--ssh-config` / `Include ~/.ssh/devpod` setup used by `scripts/dev-up`).
+On a machine with the Rust toolchain installed, work in the checkout directly; see
+[CONTRIBUTING.md](CONTRIBUTING.md). See
+[`.devcontainer/README.md`](.devcontainer/README.md) for the workspace details.
 
 ## Testing
 
@@ -1005,13 +1003,13 @@ A default build warns once on stderr when `OTEL_EXPORTER_OTLP_ENDPOINT` is set,
 even with `RUST_LOG=off`. It never prints the endpoint or authentication values.
 Remove the unused endpoint setting or build with `--features telemetry`.
 
-For local development, use the DevPod PostgreSQL service or `just postgres` on
-the host, then start Jaeger with `just jaeger`. Point the endpoint at that Jaeger
+For local development, use `just postgres` on the host or the PostgreSQL service
+of the sshpod workspace, then start Jaeger with `just jaeger`. Point the endpoint at that Jaeger
 instance and run `just watch telemetry` (or
 `cargo watch -x 'run --features telemetry -- --collector.vacuum -vv'`). Open
 Jaeger at http://localhost:16686 and select `pg_exporter`. When running inside
-DevPod, the endpoint must be reachable from the container; its `localhost` is
-not the host running Jaeger.
+the sshpod workspace, the endpoint must be reachable from the container; its
+`localhost` is not the host running Jaeger.
 
 For a custom telemetry-enabled image:
 

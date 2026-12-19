@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pg_exporter.env`. It conflicts with the other project's `pg-exporter`, which installs
   a command and a unit of the same names. Scripts that download the packages by file
   name need the new name. [#60](https://github.com/nbari/pg_exporter/issues/60)
+- **The Dev Container runs with sshpod instead of DevPod.** `scripts/dev-up` and
+  `scripts/dev-ssh` now drive [sshpod](https://www.sshpod.com), and the host needs
+  rootless Podman, a Compose backend and sshpod. The workspace is for hosts where
+  packages cannot be installed, such as Fedora Atomic; working directly in the checkout
+  is unchanged. The Dev Container Features are gone (zsh and neovim are installed by
+  `postcreate.sh` and `mise.toml`), `compose.podman.yaml` and
+  `devcontainer.portable.json` are removed, and the dotfiles variable is
+  `PG_EXPORTER_DOTFILES` instead of `DEVPOD_DOTFILES`. A DevPod workspace is not
+  migrated: delete it with `devpod delete pg-exporter` and run `scripts/dev-up`.
 
 ### Fixed
 
