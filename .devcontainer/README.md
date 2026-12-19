@@ -64,14 +64,15 @@ tools are declared in [`../mise.toml`](../mise.toml) (just, neovim, cargo-edit, 
 task). `postcreate.sh` applies dotfiles with [chezmoi](https://chezmoi.io) so the
 shell, prompt, and nvim config are set up. The repository is `PG_EXPORTER_DOTFILES`,
 by default `https://github.com/sshpod/dotfiles.git`; name your own, or set it to `none`
-to apply no dotfiles. They are applied while the workspace is created, when the
-forwarded SSH agent is already available, so name a repository you trust. `zsh` is the
-default shell.
+to apply no dotfiles. The variable is read where the workspace runs: from your
+environment with the `local` provider, from the VM's with an SSH provider. Dotfiles are
+applied while the workspace is created, when a forwarded SSH agent can already be
+used, so name a repository you trust. `zsh` is the default shell.
 
 No Dev Container Features are used. sshpod builds Features for a Compose workspace
 only from a committed, digest-pinned lockfile and with the Dev Container CLI
-installed on the host, and this setup is meant for hosts that have nothing but
-Podman. What the Features installed before now comes from `postcreate.sh` (zsh, the
+installed on the host, and this setup is meant for hosts that have only what is listed
+under "Requirements on the host". What the Features installed before now comes from `postcreate.sh` (zsh, the
 system packages) and `mise.toml` (neovim).
 
 sshpod leaves Compose services as `compose.yaml` defines them, so two settings that
@@ -175,14 +176,17 @@ scripts/dev-up
 
 `configure-git.sh` then sets `user.name`, `user.email`, `gpg.format ssh`,
 `gpg.ssh.program` (OpenSSH's `ssh-keygen`), `user.signingkey` and `commit.gpgsign`.
-On every start it also sets `core.sshCommand`, unless your dotfiles set it, so that git
-over SSH uses the forwarded agent.
+`user.signingkey` is written in git's `key::` form, which every key type needs but
+`ssh-`. On every start it also sets `core.sshCommand`, unless your dotfiles set it, so
+that git over SSH uses the forwarded agent.
 This repository expects signed commits, so set these, or commit from the host.
 
 `GIT_SIGNING_KEY` is only ever a public key: one line of the form
-`ssh-ed25519 AAAA... comment`, and anything else is refused before it is sent to the
-workspace. Given a path (`~/` is expanded), `scripts/dev-up` reads the `.pub` file next
-to it, never the private key, which does not leave the host. The
+`ssh-ed25519 AAAA... comment` (git's `key::` in front is fine) that `ssh-keygen` reads
+as a key. Only its type and key data are sent to the workspace, and anything else is
+refused before that. Given a path (`~/` is expanded), `scripts/dev-up` reads the first
+line of the `.pub` file next to it, by that name, and treats it the same way; the
+private key does not leave the host. The
 signature is made by the host's agent, so the key has to be loaded there (`ssh-add -l`
 lists it); a key that git on the host reads from a file is not enough, and a commit in
 the workspace then fails with `Couldn't find key in agent`.

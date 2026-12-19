@@ -99,29 +99,42 @@ sshpod up "$workspace_name" --provider "$provider_name" $agent_flag "$@"
 
 # Git identity and signing key, when given. `--env NAME` passes the variable from this
 # environment instead of writing its value on this command line. On an SSH provider
-# sshpod still puts the values in the arguments of the remote command, where other
-# users of that machine can read them: all three are public, and nothing else is sent.
+# `sshpod exec` still puts the values in the arguments of the remote command, where
+# other users of that machine can read them: all three are public, and nothing else is
+# sent.
 #
-# GIT_SIGNING_KEY is a PUBLIC key, written out ("ssh-ed25519 AAAA..."), or the path of
-# a public key file. The path git has as `user.signingkey` often names the private key:
-# that file is never read here, its `.pub` neighbour is. The private key stays on this
-# host and signs through the forwarded agent.
+# GIT_SIGNING_KEY is a PUBLIC key, written out ("ssh-ed25519 AAAA...", with or without
+# git's `key::` in front), or the path of a public key file. The path git has as
+# `user.signingkey` often names the private key: its `.pub` neighbour is read instead,
+# and only its first line. The private key stays on this host and signs through the
+# forwarded agent.
 
-# One line of the form "type base64 [comment]": what a public key file holds, and
-# nothing a private key can be. A `case` pattern matches across lines, so a value that
-# starts like a public key and goes on with something else is refused here first.
-is_public_key() {
+# Prints "type base64" when $1 is one line that holds a public key, and fails otherwise.
+# Only the two words that make the key are passed on: the comment is dropped, so nothing
+# else a line could carry reaches the workspace. A `case` pattern matches across lines,
+# so a value of several lines is refused first. ssh-keygen then has to read the result
+# as a key.
+public_key_of() {
     case "$1" in
     *"
-"* | *PRIVATE*) return 1 ;;
+"*) return 1 ;;
     esac
-    printf '%s\n' "$1" |
-        LC_ALL=C grep -Eq '^(ssh|ecdsa|sk)-[a-z0-9@.-]+ [A-Za-z0-9+/]+=*( [^[:cntrl:]]*)?$'
+    candidate="$(
+        printf '%s\n' "${1#key::}" |
+            LC_ALL=C sed -n -E \
+                's/^[[:space:]]*((ssh|ecdsa|sk)-[a-z0-9@.-]+)[[:space:]]+([A-Za-z0-9+\/]+=*)([[:space:]].*)?$/\1 \3/p'
+    )"
+    [ "$candidate" != "" ] || return 1
+    if command -v ssh-keygen >/dev/null 2>&1; then
+        printf '%s\n' "$candidate" | ssh-keygen -l -f - >/dev/null 2>&1 || return 1
+    fi
+    printf '%s\n' "$candidate"
 }
 
 signing_key="${GIT_SIGNING_KEY:-}"
 if [ "$signing_key" != "" ]; then
-    if ! is_public_key "$signing_key"; then
+    public_key="$(public_key_of "$signing_key" || true)"
+    if [ "$public_key" = "" ]; then
         # Not a key, so a path: git writes it as `~/.ssh/id_ed25519` as often as not.
         public_key_file="$signing_key"
         case "$public_key_file" in
@@ -131,13 +144,14 @@ if [ "$signing_key" != "" ]; then
         *.pub) ;;
         *) public_key_file="${public_key_file}.pub" ;;
         esac
-        signing_key=""
         if [ -f "$public_key_file" ]; then
-            IFS= read -r signing_key <"$public_key_file" || true
+            first_line=""
+            IFS= read -r first_line <"$public_key_file" || true
+            public_key="$(public_key_of "$first_line" || true)"
         fi
     fi
-    if is_public_key "$signing_key"; then
-        GIT_SIGNING_KEY="$signing_key"
+    if [ "$public_key" != "" ]; then
+        GIT_SIGNING_KEY="$public_key"
         export GIT_SIGNING_KEY
     else
         echo "Note: GIT_SIGNING_KEY is not a public key or the path of one; signing is not configured." >&2

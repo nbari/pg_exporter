@@ -19,14 +19,16 @@ fi
 # in SSH_AUTH_SOCK for the session. Dotfiles often point IdentityAgent at a socket
 # that exists on the workstation only, so tell git's ssh to use the session's agent.
 # Dotfiles that set core.sshCommand themselves keep theirs.
-if ! git config --global --get core.sshCommand >/dev/null 2>&1; then
+if ! git config --global --includes --get core.sshCommand >/dev/null 2>&1; then
     git config --global core.sshCommand "ssh -o IdentityAgent=SSH_AUTH_SOCK"
 fi
 
 signing_key="${GIT_SIGNING_KEY:-}"
 if [ "$signing_key" = "" ]; then
-    signing_key="$(git config --global --get user.signingkey 2>/dev/null || true)"
+    signing_key="$(git config --global --includes --get user.signingkey 2>/dev/null || true)"
 fi
+# git's own form of a key written out is `key::ssh-ed25519 AAAA...`.
+signing_key="${signing_key#key::}"
 
 # Only a public key, written out, is configured: the private key never belongs in the
 # container, and a path names a file of another machine.
@@ -52,7 +54,9 @@ if [ "$signing_key" != "" ]; then
     # signature. A helper named by dotfiles (a 1Password binary, for example) is
     # not installed in the container.
     git config --global --replace-all gpg.ssh.program "$(command -v ssh-keygen || printf '%s' ssh-keygen)"
-    git config --global --replace-all user.signingkey "$signing_key"
+    # `key::` says that this is the key itself. Without it git takes only a value that
+    # starts with `ssh-` for a key, and an `ecdsa-` or `sk-` one for the path of a file.
+    git config --global --replace-all user.signingkey "key::$signing_key"
     git config --global --replace-all commit.gpgsign true
 
     allowed_signers="$HOME/.config/git/allowed_signers"
