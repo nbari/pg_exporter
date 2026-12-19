@@ -95,8 +95,11 @@ runs:
         fi
         # Read into a variable first: with pipefail, a grep -q that stops reading early
         # can fail the pipeline through the writer's SIGPIPE.
+        # The binary has one place, where the unit starts it, and must be executable.
+        binary="/usr/local/bin/${PACKAGE}"
         deb_contents="$(dpkg-deb --contents "${debs[0]}")"
-        grep -q "/bin/${PACKAGE}\$" <<< "${deb_contents}" || { echo "::error::The .deb does not install the ${PACKAGE} binary."; exit 1; }
+        binary_mode="$(awk -v file=".${binary}" '$NF == file {print $1}' <<< "${deb_contents}")"
+        [[ "${binary_mode}" == "-rwxr-xr-x" ]] || { echo "::error::The .deb does not install ${binary} as an executable: ${binary_mode:-missing}"; exit 1; }
         [[ "${rpms[0]}" == *"${VERSION}"* ]] || { echo "::error::The .rpm name lacks version ${VERSION}."; exit 1; }
         # The runner is native for the target, so the packages must carry its architecture.
         deb_arch="$(dpkg-deb --field "${debs[0]}" Architecture)"
@@ -132,8 +135,12 @@ runs:
         command -v rpm > /dev/null || { echo "::error::rpm is not installed, so the .rpm cannot be checked."; exit 1; }
         rpm_header="$(rpm -qp --queryformat '%{NAME} %{VERSION} %{RELEASE} %{ARCH}' "${rpms[0]}")"
         [[ "${rpm_header}" == "${LINUX_PACKAGE} ${VERSION} 1 ${rpm_arch}" ]] || { echo "::error::The .rpm is ${rpm_header}, expected ${LINUX_PACKAGE} ${VERSION} 1 ${rpm_arch}."; exit 1; }
-        rpm_contents="$(rpm -qpl "${rpms[0]}")"
-        grep -q "/bin/${PACKAGE}\$" <<< "${rpm_contents}" || { echo "::error::The .rpm does not install the ${PACKAGE} binary."; exit 1; }
+        # An epoch outranks every version: a package that once had one could never be
+        # followed by a release without it.
+        rpm_epoch="$(rpm -qp --queryformat '%{EPOCH}' "${rpms[0]}")"
+        [[ "${rpm_epoch}" == "(none)" ]] || { echo "::error::The .rpm has epoch ${rpm_epoch}; it must have none."; exit 1; }
+        binary_mode="$(rpm -qp --queryformat '[%{FILENAMES} %{FILEMODES:perms}\n]' "${rpms[0]}" | awk -v file="${binary}" '$1 == file {print $2}')"
+        [[ "${binary_mode}" == "-rwxr-xr-x" ]] || { echo "::error::The .rpm does not install ${binary} as an executable: ${binary_mode:-missing}"; exit 1; }
         conflicts="$(rpm -qp --conflicts "${rpms[0]}" | LC_ALL=C sort | tr '\n' ' ')"
         [[ "${conflicts}" == "pg-exporter pg_exporter " ]] || { echo "::error::The .rpm conflicts with: ${conflicts:-nothing}"; exit 1; }
         # No Obsoletes: this project's former pg_exporter 0.x and the other project's

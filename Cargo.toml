@@ -106,7 +106,7 @@ assets = [
 ]
 
 # `pg-exporter` is the other project's RPM; `pg_exporter` was this project's until 0.25.0
-# and the other project's below 1.0 (0.4 to 0.7). There is no `Obsoletes` on purpose: RPM
+# and the other project's below 1.0 (0.3 to 0.9). There is no `Obsoletes` on purpose: RPM
 # cannot tell this project's `pg_exporter` 0.x from the other project's, so replacing one
 # automatically would also remove an unrelated package. The old package is removed by
 # hand before this one is installed; README.md has the steps.

@@ -138,24 +138,95 @@ fn the_rpm_has_its_own_name_and_only_conflicts_with_pg_exporter() {
     }
 }
 
-/// The release publishes an immutable set of files and stops when a file is missing or
-/// extra, so its list has to name the packages the way Cargo.toml does.
-#[test]
-fn the_workflows_and_the_docs_use_the_package_name() {
-    let release = without_comments(&repository_file(".github/workflows/release.yml"));
-    assert!(
-        release.contains(&format!("linux_package={LINUX_PACKAGE}\n")),
-        "release.yml: the expected release files must use {LINUX_PACKAGE}"
-    );
-    for file in [
-        "${linux_package}_${VERSION}-1_amd64.deb",
-        "${linux_package}_${VERSION}-1_arm64.deb",
-        "${linux_package}-${VERSION}-1.x86_64.rpm",
-        "${linux_package}-${VERSION}-1.aarch64.rpm",
-    ] {
-        assert!(release.contains(file), "release.yml does not expect {file}");
-    }
+/// The `run:` script of the step called `name` in a workflow, without its indentation.
+fn step_script(workflow: &str, name: &str) -> String {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let header = format!("- name: {name}");
+    let mut lines = workflow
+        .lines()
+        .skip_while(|line| line.trim() != header)
+        .skip(1);
+    let run_indent = loop {
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("the step {name:?} has no run script"));
+        assert!(
+            !line.trim_start().starts_with("- name:"),
+            "the step {name:?} has no run script"
+        );
+        if line.trim() == "run: |" {
+            break indent(line);
+        }
+    };
+    lines
+        .take_while(|line| line.trim().is_empty() || indent(line) > run_indent)
+        .flat_map(|line| [line.get(run_indent + 2..).unwrap_or(""), "\n"])
+        .collect()
+}
 
+/// The release publishes an immutable set of files and stops when a file is missing or
+/// extra, so its list has to name the packages the way they are built.
+///
+/// This runs the step's own script, not a search of its text: a line that is commented
+/// out, echoed elsewhere or misspelled passes a search and fails the release.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_release_accepts_exactly_the_files_the_build_makes() {
+    const VERSION: &str = "1.2.3";
+    let script = step_script(
+        &repository_file(".github/workflows/release.yml"),
+        "Check the release files",
+    );
+    let crate_name = env!("CARGO_PKG_NAME");
+    let built = [
+        format!("{crate_name}-{VERSION}-x86_64-unknown-linux-musl.tar.gz"),
+        format!("{crate_name}-{VERSION}-aarch64-unknown-linux-musl.tar.gz"),
+        format!("{crate_name}-{VERSION}.crate"),
+        format!("{LINUX_PACKAGE}_{VERSION}-1_amd64.deb"),
+        format!("{LINUX_PACKAGE}_{VERSION}-1_arm64.deb"),
+        format!("{LINUX_PACKAGE}-{VERSION}-1.x86_64.rpm"),
+        format!("{LINUX_PACKAGE}-{VERSION}-1.aarch64.rpm"),
+    ];
+    let accepts = |files: &[&str]| {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let dist = directory.path().join("dist");
+        fs::create_dir(&dist).expect("dist is created");
+        for file in files {
+            fs::write(dist.join(file), "").expect("a release file is written");
+        }
+        Command::new("bash")
+            .args(["-c", &script])
+            .current_dir(directory.path())
+            .env("PACKAGE", crate_name)
+            .env("VERSION", VERSION)
+            .output()
+            .expect("bash runs the release check")
+            .status
+            .success()
+    };
+
+    let all: Vec<&str> = built.iter().map(String::as_str).collect();
+    assert!(
+        accepts(&all),
+        "the release refuses the files the build makes"
+    );
+    for missing in &all {
+        let rest: Vec<&str> = all.iter().copied().filter(|file| file != missing).collect();
+        assert!(!accepts(&rest), "the release goes on without {missing}");
+    }
+    // The names the packages had until 0.25.0 must not be published again.
+    for extra in [
+        format!("{OTHER_PACKAGE}_{VERSION}-1_amd64.deb"),
+        format!("{FORMER_RPM}-{VERSION}-1.x86_64.rpm"),
+    ] {
+        let mut more = all.clone();
+        more.push(&extra);
+        assert!(!accepts(&more), "the release publishes {extra} as well");
+    }
+}
+
+#[test]
+fn the_action_and_the_docs_use_the_package_name() {
     let action = without_comments(&repository_file(
         ".github/actions/linux-packages/action.yml",
     ));

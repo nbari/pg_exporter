@@ -165,8 +165,10 @@ Test & Build runs the same local actions on every push, on the same two runners:
 binaries are built and run, the packages and archives are made, the two-platform
 `prebuilt` image is built and exported (not pushed), its index is checked and its amd64
 image run, and the crate goes through `cargo package` and a publish dry run. A break in
-any of them fails `CI OK` on the commit, before a release can start. What only a release
-does is check the complete set of release files against its expected list (after the
+any of them fails `CI OK` on the commit, before a release can start. The tests also run
+the release's file-list check itself (`tests/packaging.rs` takes the script of the step
+"Check the release files" and runs it on the names the build makes, with one missing and
+with one extra). What only a release does is run that check on the real files (after the
 image was pushed by its commit SHA) and publish: attest, create the GitHub release,
 upload to crates.io and move the image tags.
 

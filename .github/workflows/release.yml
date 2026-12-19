@@ -399,7 +399,8 @@ jobs:
       # An immutable release cannot be completed later, so the file set is checked first.
       # Keep this list in step with the build matrix: a missing or extra file stops the
       # release. The .deb and the .rpm are not named after the crate: see
-      # [package.metadata.deb] in Cargo.toml. tests/packaging.rs compares the names.
+      # [package.metadata.deb] in Cargo.toml. tests/packaging.rs runs this script on the
+      # names the build makes, so keep it self-contained: PACKAGE, VERSION and ./dist only.
       - name: Check the release files
         shell: bash
         run: |

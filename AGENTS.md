@@ -182,7 +182,8 @@ In practice, new PRs often fail because generated code introduces `unwrap()`,
 - Keep `.github/workflows/release.yml` named as it is; attestations and crates.io
   Trusted Publishing are tied to that file name.
 - If the build matrix changes, update the expected file list in the release job (step
-  "Check the release files") in the same change.
+  "Check the release files") in the same change, and the list in `tests/packaging.rs`,
+  which runs that step's script.
 - Keep docs aligned with the real release flow; do not add references to missing checklist files.
 
 ## When Updating Docs

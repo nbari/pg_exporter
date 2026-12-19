@@ -46,13 +46,28 @@ The package installs the `pg_exporter` binary in `/usr/local/bin`, the unit
 holds the DSN. The unit and the environment file are configuration files: an upgrade
 leaves an edited one alone. When the packaged file changed as well since the version you
 installed, `rpm` writes the new one next to yours as `.rpmnew`, and `dpkg` asks which to
-keep. An unattended `apt` cannot answer and stops there, so pass
-`-o Dpkg::Options::=--force-confold` to keep yours.
+keep. An unattended `apt` cannot answer and stops there with the package half
+configured, so pass `-o Dpkg::Options::=--force-confold` to keep yours; after such a
+stop, `sudo dpkg --force-confold --configure -a` finishes the upgrade.
 
-The `.deb` enables and restarts the service. The `.rpm` runs no scripts: after installing
-or upgrading it, run `systemctl daemon-reload` and `systemctl restart pg_exporter`
-(`systemctl enable --now pg_exporter` the first time), and check `systemctl status
-pg_exporter`.
+The `.deb` enables the service and tries to restart it; a restart that fails does not
+fail the installation. The `.rpm` runs no scripts: after installing or upgrading it, run
+`systemctl daemon-reload` and `systemctl restart pg_exporter` (`systemctl enable --now
+pg_exporter` the first time). With either package, check `systemctl status pg_exporter`
+afterwards.
+
+A first installation needs two things the package does not create:
+
+- **The account the service runs as.** The unit has `User=postgres`, which exists where
+  PostgreSQL is installed. On another host, or to run as a dedicated account, change
+  `User=` and `Group=` in the unit.
+- **The database role and its `pg_hba.conf` line.** The packaged
+  `/etc/pg_exporter/pg_exporter.env` connects through the local socket as the role
+  `postgres_exporter` (create it as shown under
+  [Security Best Practices](#security-best-practices)). `peer` authentication accepts
+  that only from a system user of the same name, so either run the unit as a system
+  user `postgres_exporter`, or keep `User=postgres` and allow the role with a
+  `pg_ident.conf` map or a `trust` line, or put a DSN with a password in the file.
 
 Up to 0.25.0 the packages were named `pg-exporter` (`.deb`) and `pg_exporter` (`.rpm`).
 The PostgreSQL apt repository (PGDG) carries another project,
