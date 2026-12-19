@@ -125,13 +125,16 @@ public_key_of() {
                 's/^[[:space:]]*((ssh|ecdsa|sk)-[a-z0-9@.-]+)[[:space:]]+([A-Za-z0-9+\/]+=*)([[:space:]].*)?$/\1 \3/p'
     )"
     [ "$candidate" != "" ] || return 1
-    if command -v ssh-keygen >/dev/null 2>&1; then
-        printf '%s\n' "$candidate" | ssh-keygen -l -f - >/dev/null 2>&1 || return 1
-    fi
+    printf '%s\n' "$candidate" | ssh-keygen -l -f - >/dev/null 2>&1 || return 1
     printf '%s\n' "$candidate"
 }
 
 signing_key="${GIT_SIGNING_KEY:-}"
+if [ "$signing_key" != "" ] && ! command -v ssh-keygen >/dev/null 2>&1; then
+    echo "Note: ssh-keygen is not installed, so GIT_SIGNING_KEY cannot be checked; signing is not configured." >&2
+    unset GIT_SIGNING_KEY
+    signing_key=""
+fi
 if [ "$signing_key" != "" ]; then
     public_key="$(public_key_of "$signing_key" || true)"
     if [ "$public_key" = "" ]; then

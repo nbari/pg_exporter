@@ -177,13 +177,15 @@ scripts/dev-up
 `configure-git.sh` then sets `user.name`, `user.email`, `gpg.format ssh`,
 `gpg.ssh.program` (OpenSSH's `ssh-keygen`), `user.signingkey` and `commit.gpgsign`.
 `user.signingkey` is written in git's `key::` form, which every key type needs but
-`ssh-`. On every start it also sets `core.sshCommand`, unless your dotfiles set it, so
+`ssh-`, and the key is added to the allowed-signers file without removing other
+entries. Only `scripts/dev-up` with `GIT_SIGNING_KEY` changes signing settings. On every
+start the script sets `core.sshCommand`, unless your dotfiles set it, so
 that git over SSH uses the forwarded agent.
 This repository expects signed commits, so set these, or commit from the host.
 
 `GIT_SIGNING_KEY` is only ever a public key: one line of the form
 `ssh-ed25519 AAAA... comment` (git's `key::` in front is fine) that `ssh-keygen` reads
-as a key. Only its type and key data are sent to the workspace, and anything else is
+as a key, so the host needs `ssh-keygen`. Only its type and key data are sent to the workspace, and anything else is
 refused before that. Given a path (`~/` is expanded), `scripts/dev-up` reads the first
 line of the `.pub` file next to it, by that name, and treats it the same way; the
 private key does not leave the host. The

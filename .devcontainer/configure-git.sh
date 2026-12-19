@@ -23,10 +23,10 @@ if ! git config --global --includes --get core.sshCommand >/dev/null 2>&1; then
     git config --global core.sshCommand "ssh -o IdentityAgent=SSH_AUTH_SOCK"
 fi
 
+# Signing is set up only when GIT_SIGNING_KEY is given (scripts/dev-up passes it).
+# Without it, as on every container start, the signing settings stay as they are: the
+# dotfiles or an earlier explicit run made them, and they may trust more than one key.
 signing_key="${GIT_SIGNING_KEY:-}"
-if [ "$signing_key" = "" ]; then
-    signing_key="$(git config --global --includes --get user.signingkey 2>/dev/null || true)"
-fi
 # git's own form of a key written out is `key::ssh-ed25519 AAAA...`.
 signing_key="${signing_key#key::}"
 
@@ -59,8 +59,16 @@ if [ "$signing_key" != "" ]; then
     git config --global --replace-all user.signingkey "key::$signing_key"
     git config --global --replace-all commit.gpgsign true
 
-    allowed_signers="$HOME/.config/git/allowed_signers"
+    # Trust the key for verification as well. An allowed-signers file that is set up
+    # already keeps its entries; the key is added to it when it is not there yet.
+    allowed_signers="$(git config --global --includes --get gpg.ssh.allowedSignersFile 2>/dev/null || true)"
+    case "$allowed_signers" in
+    "") allowed_signers="$HOME/.config/git/allowed_signers" ;;
+    \~/*) allowed_signers="$HOME/${allowed_signers#??}" ;;
+    esac
     mkdir -p "$(dirname "$allowed_signers")"
-    printf '%s %s\n' "${GIT_USER_EMAIL:-$(git config --global --get user.email 2>/dev/null || printf '%s' '*')}" "$signing_key" >"$allowed_signers"
+    if ! grep -qF -- "$signing_key" "$allowed_signers" 2>/dev/null; then
+        printf '%s %s\n' "${GIT_USER_EMAIL:-$(git config --global --includes --get user.email 2>/dev/null || printf '%s' '*')}" "$signing_key" >>"$allowed_signers"
+    fi
     git config --global --replace-all gpg.ssh.allowedSignersFile "$allowed_signers"
 fi

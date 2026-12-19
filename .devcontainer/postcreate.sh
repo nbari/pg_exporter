@@ -107,7 +107,8 @@ mise run setup-tig || echo "setup-tig failed (optional, continuing)." >&2
 cargo fetch || true
 
 # 7. Dotfiles (chezmoi). The repository is PG_EXPORTER_DOTFILES, which
-#    devcontainer.json reads from the environment `scripts/dev-up` runs in; unset or
+#    devcontainer.json reads where the workspace runs (the environment of
+#    `scripts/dev-up` with the local provider, the VM's with an SSH provider); unset or
 #    empty, it is sshpod's container dotfiles, and `none` skips the step. Brings in
 #    shell config, the slick prompt wiring, zinit, mise activation, nvim config, etc.
 #

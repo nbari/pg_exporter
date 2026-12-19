@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other project used both names too, and its packages cannot be told from this project's
   0.x. **The swap from a 0.x package happens when you ask for it**: `apt install`
   proposes to remove `pg-exporter` and asks, and `dnf install --allowerasing` shows the
-  swap and asks; both keep an edited `pg_exporter.env` and unit. `dpkg -i`, `rpm -U` and
-  a plain `dnf install` refuse. Scripts that download the packages by file name need
+  swap and asks. Both keep an edited `pg_exporter.env` and unit, `apt` when you keep
+  yours at its prompt or pass `-o Dpkg::Options::=--force-confold`. `dpkg -i`, `rpm -U`
+  and a plain `dnf install` refuse. Scripts that download the packages by file name need
   the new name. See "Moving from the 0.x packages" in the README.
   [#60](https://github.com/nbari/pg_exporter/issues/60)
 - **The Dev Container runs with sshpod instead of DevPod.** `scripts/dev-up` and

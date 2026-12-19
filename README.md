@@ -963,7 +963,8 @@ connections to PostgreSQL would work again: `/health` answers `503`, and `/metri
 reports `pg_up 0`, or answers `503` while another scrape is still waiting. Restarting
 the exporter clears it.
 
-A failed `/health` check is not affected: its connection is closed, not handed back.
+A `/health` check that got a connection and then failed is not affected: that
+connection is closed, not handed back.
 The exporter does not work around the rest and waits for the fix in SQLx;
 [#61](https://github.com/nbari/pg_exporter/issues/61) tracks it.
 

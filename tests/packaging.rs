@@ -140,8 +140,9 @@ fn the_rpm_has_its_own_name_and_only_conflicts_with_pg_exporter() {
 
 /// The `run:` script of the step called `name` in a workflow, without its indentation.
 ///
-/// The script must be that step's own: the search ends at the next item of the list of
-/// steps, whether it has a name or not.
+/// The script must be that step's own: its `run:` key sits directly in the step's
+/// mapping (not in `env:` or another nested value), and the search ends at the next item
+/// of the list of steps, whether it has a name or not.
 fn step_script(workflow: &str, name: &str) -> String {
     let indent = |line: &str| line.len() - line.trim_start().len();
     let header = format!("- name: {name}");
@@ -155,7 +156,8 @@ fn step_script(workflow: &str, name: &str) -> String {
             line.trim().is_empty() || indent(line) > step_indent,
             "the step {name:?} has no run script"
         );
-        if line.trim() == "run: |" {
+        // The keys of the step's mapping line up with `name:` after the "- ".
+        if line.trim() == "run: |" && indent(line) == step_indent + 2 {
             break indent(line);
         }
     };
@@ -182,8 +184,15 @@ steps:
     shell: bash
   - run: |
       echo not of the step called Empty
+  - name: Nested
+    env:
+      run: |
+        echo a value, not the script
+    run: |
+      echo the script
 ";
     assert_eq!(step_script(workflow, "First"), "echo first\n\necho more\n");
+    assert_eq!(step_script(workflow, "Nested"), "echo the script\n");
     let empty = std::panic::catch_unwind(|| step_script(workflow, "Empty"));
     assert!(
         empty.is_err(),
