@@ -126,12 +126,22 @@ async fn test_health_endpoint_returns_503_when_db_down() -> Result<()> {
     );
 
     let client = reqwest::Client::new();
+    let started = std::time::Instant::now();
     let response = client
         .get(format!("{}/health", common::get_test_url(port)))
         .send()
         .await?;
+    let elapsed = started.elapsed();
 
     assert_eq!(response.status(), 503);
+    // The pool retries a refused connection for `--scrape.connect-timeout-ms` (5 s);
+    // `/health` has a shorter deadline of its own, so that a readiness probe hears the
+    // 503 instead of timing out (issue #59). The bound is loose for a busy machine and
+    // still far from five seconds; the unit tests check the deadline on a paused clock.
+    assert!(
+        elapsed < std::time::Duration::from_millis(2500),
+        "/health took {elapsed:?} to answer 503"
+    );
 
     let body: Value = response.json().await?;
     assert_eq!(body["name"], env!("CARGO_PKG_NAME"));

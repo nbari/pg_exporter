@@ -29,6 +29,9 @@ use tracing::{Span, error, info, info_span, warn};
 use ulid::Ulid;
 
 mod handlers;
+#[cfg(test)]
+pub(crate) use handlers::DEFAULT_HEALTH_TIMEOUT_MS;
+pub use handlers::set_health_timeout;
 mod shutdown;
 #[cfg(feature = "telemetry")]
 mod telemetry;

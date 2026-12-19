@@ -51,6 +51,11 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     // Initialize scrape timeout defaults once from CLI/env
     init_scrape_timeouts(matches);
 
+    // Initialize the /health deadline once from CLI/env
+    if let Some(value) = matches.get_one::<NonZeroU64>("health.timeout-ms") {
+        crate::exporter::set_health_timeout(value.get());
+    }
+
     info!("Excluded databases: {:?}", get_excluded_databases());
 
     // Get the port or return an error

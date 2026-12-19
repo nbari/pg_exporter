@@ -334,8 +334,10 @@ Every connection the exporter opens to scrape metrics gets timeout defaults:
 * whole `/metrics` scrape timeout `15000 ms` via `--scrape.timeout-ms` / `PG_EXPORTER_SCRAPE_TIMEOUT_MS`
 
 The connect/acquire timeout bounds DNS, TCP, TLS, authentication, and shared-pool
-connection acquisition before PostgreSQL can enforce server-side timeouts. Scrape queries
-normally take weak `AccessShareLock`s, but a concurrent
+connection acquisition before PostgreSQL can enforce server-side timeouts. `/health` does
+not wait that long: it has a shorter deadline of its own, `--health.timeout-ms` (see
+[Health endpoints and Kubernetes probes](#health-endpoints-and-kubernetes-probes)).
+Scrape queries normally take weak `AccessShareLock`s, but a concurrent
 `AccessExclusiveLock` (routine DDL such as `ALTER TABLE`, `VACUUM FULL`, `REINDEX`,
 `TRUNCATE`, or an abandoned transaction) can block them server-side. `lock_timeout` makes a
 lock-blocked scrape fail fast and release its connection slot. `statement_timeout` is the
@@ -754,7 +756,17 @@ visibly when the current collector data cannot be trusted:
 | Endpoint | Checks | Answers |
 | --- | --- | --- |
 | `/livez` | The HTTP server and the runtime respond. It does not connect to PostgreSQL. | `200` |
-| `/health` | The above, plus a connection to PostgreSQL and a ping. | `200`, or `503` when PostgreSQL cannot be reached |
+| `/health` | The above, plus a connection to PostgreSQL and a ping. | `200`, or `503` when PostgreSQL cannot be reached within `--health.timeout-ms` |
+
+`/health` waits at most `--health.timeout-ms` / `PG_EXPORTER_HEALTH_TIMEOUT_MS` (default
+`750` ms) for PostgreSQL and then answers `503`. The deadline covers getting a connection
+from the shared pool, opening one when none is idle, and the ping. It is separate from
+`--scrape.connect-timeout-ms`, which a scrape waits for a connection, and it stays below
+one second so that the answer arrives inside a Kubernetes probe that sets no
+`timeoutSeconds` (1 s): the kubelet then records the `503`, not a probe timeout. If
+PostgreSQL is far away, or scrapes keep all three pool connections busy for longer than
+that, raise the value and set the probe's `timeoutSeconds` above it. A value above
+`--scrape.connect-timeout-ms` has no effect, because the pool gives up first.
 
 Use `/livez` for a liveness probe and `/health` for a readiness probe. A liveness probe on
 `/health` restarts the exporter during every database outage, and a restart cannot repair

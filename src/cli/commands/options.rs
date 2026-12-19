@@ -35,6 +35,7 @@ pub fn add_collector_option_args(cmd: Command) -> Command {
     .arg(statements_query_text_refresh_arg())
     .arg(max_db_concurrency_arg())
     .arg(connect_timeout_arg())
+    .arg(health_timeout_arg())
     .arg(
         Arg::new("scrape.lock-timeout-ms")
             .long("scrape.lock-timeout-ms")
@@ -246,10 +247,36 @@ fn connect_timeout_arg() -> Arg {
         .value_parser(value_parser!(NonZeroU64))
 }
 
+fn health_timeout_arg() -> Arg {
+    Arg::new("health.timeout-ms")
+        .long("health.timeout-ms")
+        .help("How long /health waits for PostgreSQL before it answers 503, in milliseconds")
+        .long_help(
+            "How long /health waits for PostgreSQL before it answers 503, in milliseconds.\n\n\
+             The deadline covers getting a connection from the shared pool, opening one when \
+             none is idle, and the ping. The default stays below one second so the answer \
+             arrives inside a Kubernetes probe that sets no timeoutSeconds (1 s). If you raise \
+             it, set the probe's timeoutSeconds above it. A value above \
+             --scrape.connect-timeout-ms changes nothing while PostgreSQL refuses connections: \
+             the pool gives up after the connect timeout.\n\n\
+             Examples:\n\
+               --health.timeout-ms 750\n\
+               --health.timeout-ms 2500\n\
+               PG_EXPORTER_HEALTH_TIMEOUT_MS=400",
+        )
+        .env("PG_EXPORTER_HEALTH_TIMEOUT_MS")
+        .default_value(HEALTH_TIMEOUT_MS_DEFAULT)
+        .value_name("MS")
+        .value_parser(value_parser!(NonZeroU64))
+}
+
 /// String form of the default max per-database concurrency, kept in sync with
 /// [`crate::collectors::MAX_DB_QUERY_CONCURRENCY`] by `max_db_concurrency_default_matches_const`.
 const MAX_DB_CONCURRENCY_DEFAULT: &str = "2";
 const CONNECT_TIMEOUT_MS_DEFAULT: &str = "5000";
+/// String form of the default `/health` deadline, kept in sync with
+/// [`crate::exporter::DEFAULT_HEALTH_TIMEOUT_MS`] by `health_timeout_default_matches_const`.
+const HEALTH_TIMEOUT_MS_DEFAULT: &str = "750";
 const LOCK_TIMEOUT_MS_DEFAULT: &str = "2000";
 const STATEMENT_TIMEOUT_MS_DEFAULT: &str = "10000";
 const SCRAPE_TIMEOUT_MS_DEFAULT: &str = "15000";
@@ -609,6 +636,48 @@ mod tests {
             let result = commands::new().try_get_matches_from(vec!["pg_exporter", flag, "0"]);
             assert!(result.is_err(), "Should reject zero for {flag}");
         }
+    }
+
+    #[test]
+    fn test_health_timeout_default_env_and_cli() {
+        let read = |matches: &clap::ArgMatches| {
+            matches
+                .get_one::<NonZeroU64>("health.timeout-ms")
+                .map(|value| value.get())
+        };
+
+        temp_env::with_var("PG_EXPORTER_HEALTH_TIMEOUT_MS", None::<String>, || {
+            let matches = commands::new().get_matches_from(vec!["pg_exporter"]);
+            assert_eq!(read(&matches), Some(750));
+        });
+        temp_env::with_var("PG_EXPORTER_HEALTH_TIMEOUT_MS", Some("400"), || {
+            let matches = commands::new().get_matches_from(vec!["pg_exporter"]);
+            assert_eq!(read(&matches), Some(400));
+
+            let matches = commands::new().get_matches_from(vec![
+                "pg_exporter",
+                "--health.timeout-ms",
+                "2500",
+            ]);
+            assert_eq!(read(&matches), Some(2500));
+        });
+    }
+
+    #[test]
+    fn test_health_timeout_rejects_zero_and_text() {
+        for value in ["0", "-1", "1s", ""] {
+            let result = commands::new()
+                .try_get_matches_from(vec!["pg_exporter", &format!("--health.timeout-ms={value}")]);
+            assert!(result.is_err(), "Should reject {value:?}");
+        }
+    }
+
+    #[test]
+    fn health_timeout_default_matches_const() {
+        assert_eq!(
+            HEALTH_TIMEOUT_MS_DEFAULT.parse::<u64>().ok(),
+            Some(crate::exporter::DEFAULT_HEALTH_TIMEOUT_MS)
+        );
     }
 
     #[test]

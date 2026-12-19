@@ -345,6 +345,52 @@ async fn test_binary_exposes_health_endpoint() -> Result<()> {
     Ok(())
 }
 
+/// `--health.timeout-ms` is the deadline of `/health`: with a server that accepts the
+/// connection and never answers, the 503 comes after the configured time, not after the
+/// pool's five seconds.
+#[tokio::test]
+async fn test_binary_health_timeout_flag_bounds_the_answer() -> Result<()> {
+    // Never accepted: the kernel completes the handshake and nothing is ever read.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let dsn = format!(
+        "postgresql://postgres:postgres@127.0.0.1:{}/postgres?hostaddr=127.0.0.1",
+        silent.local_addr()?.port()
+    );
+    let port = common::get_available_port();
+
+    let child = Command::new(get_binary_path())
+        .args(["--port", &port.to_string(), "--dsn", &dsn])
+        .args(["--health.timeout-ms", "300"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let _guard = ChildGuard::new(child);
+    if !common::wait_for_server(port, 100).await {
+        anyhow::bail!("Server failed to start on port {port}");
+    }
+
+    let client = reqwest::Client::new();
+    let started = std::time::Instant::now();
+    let response = client
+        .get(format!("http://localhost:{port}/health"))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await?;
+    let elapsed = started.elapsed();
+
+    assert_eq!(response.status(), 503);
+    assert!(
+        elapsed >= Duration::from_millis(300),
+        "/health answered after {elapsed:?}, before its deadline"
+    );
+    assert!(
+        elapsed < Duration::from_millis(2500),
+        "/health took {elapsed:?} with --health.timeout-ms 300"
+    );
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_binary_uses_dsn_file() -> Result<()> {
     use std::io::Write;
