@@ -34,14 +34,25 @@ fn get_binary_path() -> &'static Path {
 // Helper Functions
 // ============================================================================
 
+/// The binary, ready to be given arguments.
+///
+/// `PG_EXPORTER_DSN_FILE` wins over `--dsn` and over `PG_EXPORTER_DSN`, so one left in
+/// the environment of whoever runs the suite would choose the server every test here
+/// connects to. A test that wants a DSN file sets the variable itself.
+fn binary() -> Command {
+    let mut command = Command::new(get_binary_path());
+    command.env_remove("PG_EXPORTER_DSN_FILE");
+    command
+}
+
 /// Run the binary with given arguments and return output.
 fn run_binary_with_args(args: &[&str]) -> std::io::Result<std::process::Output> {
-    Command::new(get_binary_path()).args(args).output()
+    binary().args(args).output()
 }
 
 /// Start the binary in background with given port and DSN.
 fn start_binary(port: u16, dsn: &str) -> std::io::Result<Child> {
-    Command::new(get_binary_path())
+    binary()
         .args(["--port", &port.to_string(), "--dsn", dsn])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -50,7 +61,7 @@ fn start_binary(port: u16, dsn: &str) -> std::io::Result<Child> {
 
 /// Start the binary using environment variables for configuration.
 fn start_binary_with_env(port: u16, dsn: &str) -> std::io::Result<Child> {
-    Command::new(get_binary_path())
+    binary()
         .env("PG_EXPORTER_PORT", port.to_string())
         .env("PG_EXPORTER_DSN", dsn)
         .stdout(Stdio::null())
@@ -98,7 +109,7 @@ async fn start_and_wait(port: u16, dsn: &str) -> Result<ChildGuard> {
 
 /// Make HTTP request to given endpoint and return response body.
 async fn http_get(port: u16, endpoint: &str) -> Result<String> {
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("http://localhost:{port}{endpoint}"))
         .timeout(Duration::from_secs(10))
@@ -139,7 +150,7 @@ fn test_help_does_not_print_the_dsn_from_the_environment() {
     let dsn = format!("postgresql://monitor:{SECRET}@db.invalid:5432/postgres");
 
     for flag in ["--help", "-h"] {
-        let output = Command::new(get_binary_path())
+        let output = binary()
             .arg(flag)
             .env("PG_EXPORTER_DSN", &dsn)
             .output()
@@ -197,7 +208,7 @@ fn test_binary_invalid_port() {
 
 #[test]
 fn test_binary_rejects_environment_database_concurrency_above_limit() {
-    let output = Command::new(get_binary_path())
+    let output = binary()
         .env("PG_EXPORTER_MAX_DB_CONCURRENCY", "17")
         .args(["--dsn", "not-a-valid-dsn"])
         .output()
@@ -292,7 +303,7 @@ fn test_binary_disable_collector() {
 /// Test that binary rejects invalid DSN format
 #[test]
 fn test_binary_validates_dsn_format() {
-    let output = Command::new(get_binary_path())
+    let output = binary()
         .args(["--dsn", "not-a-valid-dsn", "--port", "9999"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -361,12 +372,11 @@ async fn test_binary_health_timeout_flag_bounds_the_answer() -> Result<()> {
     );
     let port = common::get_available_port();
 
-    let child = Command::new(get_binary_path())
+    let child = binary()
         .args(["--port", &port.to_string(), "--dsn", &dsn])
         .args(["--health.timeout-ms", &DEADLINE.as_millis().to_string()])
-        // The environment of whoever runs the suite must not choose the server (a DSN
-        // file has priority over `--dsn`) or the two timeouts this test is about.
-        .env_remove("PG_EXPORTER_DSN_FILE")
+        // The environment of whoever runs the suite must not choose the server
+        // (`binary()` already drops a DSN file) or the two timeouts this test is about.
         .env_remove("PG_EXPORTER_DSN")
         .env_remove("PG_EXPORTER_HEALTH_TIMEOUT_MS")
         .env_remove("PG_EXPORTER_CONNECT_TIMEOUT_MS")
@@ -378,7 +388,7 @@ async fn test_binary_health_timeout_flag_bounds_the_answer() -> Result<()> {
         anyhow::bail!("Server failed to start on port {port}");
     }
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let started = std::time::Instant::now();
     let response = client
         .get(format!("http://localhost:{port}/health"))
@@ -413,7 +423,7 @@ async fn test_binary_uses_dsn_file() -> Result<()> {
     temp_file.flush()?;
 
     // Start binary with PG_EXPORTER_DSN_FILE
-    let child = Command::new(get_binary_path())
+    let child = binary()
         .env("PG_EXPORTER_DSN_FILE", temp_file.path())
         .args(["--port", &port.to_string()])
         .stdout(Stdio::null())

@@ -324,7 +324,9 @@ async fn permit_timings_are_exported_for_top_level_collectors() -> Result<()> {
         common::wait_for_server(port, 50).await,
         "exporter did not start"
     );
-    let body = reqwest::get(format!("http://127.0.0.1:{port}/metrics"))
+    let body = common::http_client()
+        .get(format!("http://127.0.0.1:{port}/metrics"))
+        .send()
         .await?
         .error_for_status()?
         .text()

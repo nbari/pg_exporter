@@ -31,7 +31,7 @@ async fn test_health_endpoint_returns_ok() -> Result<()> {
         "Server failed to start"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/health", common::get_test_url(port)))
         .send()
@@ -61,7 +61,7 @@ async fn test_health_endpoint_options_request() -> Result<()> {
 
     assert!(common::wait_for_server(port, 50).await);
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .request(
             reqwest::Method::OPTIONS,
@@ -88,7 +88,7 @@ async fn test_health_endpoint_has_x_app_header() -> Result<()> {
 
     assert!(common::wait_for_server(port, 50).await);
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/health", common::get_test_url(port)))
         .send()
@@ -125,7 +125,7 @@ async fn test_health_endpoint_returns_503_when_db_down() -> Result<()> {
         "Server failed to start while DB is down"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let started = std::time::Instant::now();
     let response = client
         .get(format!("{}/health", common::get_test_url(port)))
@@ -166,7 +166,7 @@ async fn test_livez_endpoint_returns_ok() -> Result<()> {
         "Server failed to start"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let url = format!("{}/livez", common::get_test_url(port));
     let response = client.get(&url).send().await?;
 
@@ -218,7 +218,7 @@ async fn test_livez_endpoint_stays_ok_when_db_down() -> Result<()> {
         "Server failed to start while DB is down"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let base = common::get_test_url(port);
 
     let live = client.get(format!("{base}/livez")).send().await?;

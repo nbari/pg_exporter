@@ -313,6 +313,7 @@ async fn scenario(container: &ContainerAsync<GenericImage>) -> Result<()> {
     let exporter = Exporter {
         client: reqwest::Client::builder()
             .no_proxy()
+            .no_proxy()
             .timeout(Duration::from_secs(30))
             .build()?,
         base_url: format!("http://127.0.0.1:{exporter_port}"),

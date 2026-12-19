@@ -15,6 +15,17 @@ use url::Url;
 
 static TEST_DB_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// An HTTP client for requests to the exporter under test.
+///
+/// It ignores `HTTP_PROXY` and the like. reqwest sends a request for `localhost` through
+/// a configured proxy as well, and the tests must not leave the machine.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("an HTTP client without a proxy")
+}
+
 /// Convert metric values (stored as f64) back to i64 safely for assertions.
 ///
 /// Metrics in the codebase are always integer counters or gauges, but Prometheus

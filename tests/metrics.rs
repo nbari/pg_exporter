@@ -26,7 +26,7 @@ async fn test_metrics_endpoint_returns_prometheus_format() -> Result<()> {
 
     assert!(common::wait_for_server(port, 50).await);
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/metrics", common::get_test_url(port)))
         .send()
@@ -73,7 +73,7 @@ async fn test_metrics_endpoint_with_multiple_collectors() -> Result<()> {
 
     assert!(common::wait_for_server(port, 50).await);
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/metrics", common::get_test_url(port)))
         .send()
@@ -102,7 +102,7 @@ async fn test_metrics_endpoint_performance() -> Result<()> {
 
     assert!(common::wait_for_server(port, 50).await);
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
 
     for _ in 0..3 {
         let start = std::time::Instant::now();

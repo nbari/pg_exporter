@@ -234,6 +234,7 @@ async fn metrics_scrape_fails_fast_and_connections_stay_bounded_when_table_is_lo
     );
 
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(10))
         .build()?;
 

@@ -35,7 +35,7 @@ async fn test_tls_metrics_endpoint_returns_ssl_metrics() -> Result<()> {
         "Server failed to start on port {port}"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/metrics", common::get_test_url(port)))
         .send()
@@ -88,7 +88,7 @@ async fn test_tls_collector_can_be_enabled() -> Result<()> {
         "Server failed to start with TLS collector"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/metrics", common::get_test_url(port)))
         .send()
@@ -121,7 +121,7 @@ async fn test_metrics_format_is_valid_prometheus() -> Result<()> {
 
     assert!(common::wait_for_server(port, 50).await);
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/metrics", common::get_test_url(port)))
         .send()

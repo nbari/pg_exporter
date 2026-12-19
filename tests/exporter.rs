@@ -215,7 +215,7 @@ async fn test_exporter_returns_200_with_pg_up_zero_when_db_down() -> Result<()> 
         "Server failed to start on port {port} despite DB being down"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/metrics", common::get_test_url(port)))
         .send()
@@ -259,7 +259,7 @@ async fn test_exporter_sets_application_name_on_database_sessions() -> Result<()
         "Server failed to start on port {port}"
     );
 
-    let client = reqwest::Client::new();
+    let client = common::http_client();
     let response = client
         .get(format!("{}/metrics", common::get_test_url(port)))
         .send()

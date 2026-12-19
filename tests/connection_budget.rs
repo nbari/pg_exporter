@@ -552,6 +552,7 @@ async fn run_budget_scenario(
     let monitor = spawn_connection_monitor(admin_options, &stop_monitor, &observed_peak);
 
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(10))
         .build()?;
     let metrics_url = format!("{}/metrics", common::get_test_url(exporter_port));

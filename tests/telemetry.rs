@@ -133,6 +133,7 @@ async fn binary_preserves_local_logging_and_gates_remote_trace_context() -> Resu
 
 async fn check_http(port: u16, endpoint_configured: bool) -> Result<()> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()?;
     let url = format!("http://127.0.0.1:{port}/metrics");
