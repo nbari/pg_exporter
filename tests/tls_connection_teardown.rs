@@ -252,7 +252,6 @@ async fn run_scrapes(
 ) -> Result<()> {
     let client = reqwest::Client::builder()
         .no_proxy()
-        .no_proxy()
         .timeout(Duration::from_secs(30))
         .build()?;
     timeout(Duration::from_secs(30), async {

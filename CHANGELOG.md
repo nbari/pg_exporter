@@ -18,10 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are. The new package conflicts with `pg-exporter` and `pg_exporter`, whose packages
   install a command and a unit of the same names, and it replaces nothing by itself: the
   other project used both names too, and its packages cannot be told from this project's
-  0.x. **Remove the 0.x package before installing the new one** (`apt purge pg-exporter`,
-  `dnf remove pg_exporter`), after saving an edited `pg_exporter.env` and unit, which
-  that removal deletes. Scripts that download the packages by file name need the new
-  name. See "Debian and RPM packages" in the README for the steps.
+  0.x. **The swap from a 0.x package happens when you ask for it**: `apt install`
+  proposes to remove `pg-exporter` and asks, and `dnf install --allowerasing` shows the
+  swap and asks; both keep an edited `pg_exporter.env` and unit. `dpkg -i`, `rpm -U` and
+  a plain `dnf install` refuse. Scripts that download the packages by file name need
+  the new name. See "Moving from the 0.x packages" in the README.
   [#60](https://github.com/nbari/pg_exporter/issues/60)
 - **The Dev Container runs with sshpod instead of DevPod.** `scripts/dev-up` and
   `scripts/dev-ssh` now drive [sshpod](https://www.sshpod.com), and the host needs

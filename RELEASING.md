@@ -167,8 +167,8 @@ binaries are built and run, the packages and archives are made, the two-platform
 image run, and the crate goes through `cargo package` and a publish dry run. A break in
 any of them fails `CI OK` on the commit, before a release can start. The tests also run
 the release's file-list check itself (`tests/packaging.rs` takes the script of the step
-"Check the release files" and runs it on the names the build makes, with one missing and
-with one extra). What only a release does is run that check on the real files (after the
+"Check the release files" and runs it on the file names it lists for one version, with
+one missing and with one extra). What only a release does is run that check on the real files (after the
 image was pushed by its commit SHA) and publish: attest, create the GitHub release,
 upload to crates.io and move the image tags.
 

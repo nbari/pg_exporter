@@ -108,8 +108,8 @@ assets = [
 # `pg-exporter` is the other project's RPM; `pg_exporter` was this project's until 0.25.0
 # and the other project's below 1.0 (0.3 to 0.9). There is no `Obsoletes` on purpose: RPM
 # cannot tell this project's `pg_exporter` 0.x from the other project's, so replacing one
-# automatically would also remove an unrelated package. The old package is removed by
-# hand before this one is installed; README.md has the steps.
+# automatically would also remove an unrelated package. The administrator asks for the
+# swap (`dnf install --allowerasing`); README.md has the steps.
 [package.metadata.generate-rpm.conflicts]
 pg-exporter = "*"
 pg_exporter = "*"
@@ -117,8 +117,8 @@ pg_exporter = "*"
 # `Conflicts` only: the two cannot be installed together. There is no `Replaces`, which
 # would let dpkg remove an installed `pg-exporter` and take over its files without being
 # asked, the other project's package included, and no `Provides`: this is not what a
-# dependency on `pg-exporter` asks for. This project's `pg-exporter` 0.x is purged by
-# hand before this package is installed; README.md has the steps.
+# dependency on `pg-exporter` asks for. apt proposes to remove a conflicting
+# `pg-exporter` and asks first; README.md has the steps.
 [package.metadata.deb]
 name = "pg-exporter-rust"
 conflicts = "pg-exporter"

@@ -139,19 +139,20 @@ fn the_rpm_has_its_own_name_and_only_conflicts_with_pg_exporter() {
 }
 
 /// The `run:` script of the step called `name` in a workflow, without its indentation.
+///
+/// The script must be that step's own: the search ends at the next item of the list of
+/// steps, whether it has a name or not.
 fn step_script(workflow: &str, name: &str) -> String {
     let indent = |line: &str| line.len() - line.trim_start().len();
     let header = format!("- name: {name}");
-    let mut lines = workflow
-        .lines()
-        .skip_while(|line| line.trim() != header)
-        .skip(1);
+    let mut lines = workflow.lines().skip_while(|line| line.trim() != header);
+    let step_indent = indent(lines.next().unwrap_or_else(|| panic!("no step {name:?}")));
     let run_indent = loop {
         let line = lines
             .next()
             .unwrap_or_else(|| panic!("the step {name:?} has no run script"));
         assert!(
-            !line.trim_start().starts_with("- name:"),
+            line.trim().is_empty() || indent(line) > step_indent,
             "the step {name:?} has no run script"
         );
         if line.trim() == "run: |" {
@@ -164,11 +165,39 @@ fn step_script(workflow: &str, name: &str) -> String {
         .collect()
 }
 
+#[test]
+fn a_step_script_is_the_steps_own() {
+    let workflow = "\
+steps:
+  - name: First
+    shell: bash
+    run: |
+      echo first
+
+      echo more
+  - if: always()
+    run: |
+      echo unnamed
+  - name: Empty
+    shell: bash
+  - run: |
+      echo not of the step called Empty
+";
+    assert_eq!(step_script(workflow, "First"), "echo first\n\necho more\n");
+    let empty = std::panic::catch_unwind(|| step_script(workflow, "Empty"));
+    assert!(
+        empty.is_err(),
+        "took the script of the next step: {empty:?}"
+    );
+}
+
 /// The release publishes an immutable set of files and stops when a file is missing or
 /// extra, so its list has to name the packages the way they are built.
 ///
 /// This runs the step's own script, not a search of its text: a line that is commented
-/// out, echoed elsewhere or misspelled passes a search and fails the release.
+/// out, echoed elsewhere or misspelled passes a search and fails the release. The names
+/// below are written out here, as cargo-deb, cargo-generate-rpm and the archive step
+/// make them; the build's own check of them is the linux-packages action.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_release_accepts_exactly_the_files_the_build_makes() {
@@ -214,10 +243,12 @@ fn the_release_accepts_exactly_the_files_the_build_makes() {
         let rest: Vec<&str> = all.iter().copied().filter(|file| file != missing).collect();
         assert!(!accepts(&rest), "the release goes on without {missing}");
     }
-    // The names the packages had until 0.25.0 must not be published again.
+    // Nothing else is published: not the names the packages had until 0.25.0, and not
+    // any other file.
     for extra in [
         format!("{OTHER_PACKAGE}_{VERSION}-1_amd64.deb"),
         format!("{FORMER_RPM}-{VERSION}-1.x86_64.rpm"),
+        "notes.txt".to_owned(),
     ] {
         let mut more = all.clone();
         more.push(&extra);
