@@ -135,9 +135,12 @@ async fn initialize_version(pool: &sqlx::PgPool) -> Result<()> {
 }
 
 fn build_router(pool: sqlx::PgPool, registry: CollectorRegistry) -> Router {
+    // No `on_failure`: its default logs a second ERROR for every 5xx answer. The
+    // handlers log why a request failed, and "request completed" carries the status.
     let trace_layer = TraceLayer::new_for_http()
         .make_span_with(make_span)
-        .on_response(on_response);
+        .on_response(on_response)
+        .on_failure(());
 
     let middleware = ServiceBuilder::new()
         .layer(SetRequestHeaderLayer::if_not_present(
@@ -395,6 +398,70 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    /// A failed `/health` is one ERROR event. A probe repeats every few seconds during an
+    /// outage, and three events per probe (the reason, the instrumented error and the
+    /// HTTP layer's "response failed") buried everything else in the log.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_failed_health_check_logs_one_error() -> Result<()> {
+        use crate::trace_capture;
+        use anyhow::ensure;
+        use tower::ServiceExt as _;
+
+        // Bound and closed again: nothing listens on this port.
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await?
+            .local_addr()?
+            .port();
+        let pool = PgPoolOptions::new()
+            .min_connections(0)
+            .max_connections(SHARED_POOL_MAX_CONNECTIONS)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy_with(
+                PgConnectOptions::new()
+                    .host("127.0.0.1")
+                    .hostaddr(std::net::Ipv4Addr::LOCALHOST)
+                    .port(port),
+            );
+        let app = build_router(pool, CollectorRegistry::new(&CollectorConfig::new(25)));
+
+        let (subscriber, observations) = trace_capture::subscriber();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        let response = app
+            .oneshot(Request::builder().uri("/health").body(Body::empty())?)
+            .await?;
+        ensure!(
+            response.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "status {}",
+            response.status()
+        );
+
+        let events: Vec<_> = observations
+            .try_iter()
+            // Events only, not the spans they are in.
+            .filter(|seen| seen.name.starts_with("event "))
+            .collect();
+        let errors: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event
+                    .fields
+                    .get(trace_capture::EVENT_LEVEL)
+                    .map(String::as_str)
+                    == Some("ERROR")
+            })
+            .collect();
+        ensure!(errors.len() == 1, "ERROR events: {errors:#?}");
+        // The status is still in the log, on the completion event.
+        ensure!(
+            events.iter().any(|event| {
+                event.fields.get("message").map(String::as_str) == Some("request completed")
+                    && event.fields.get("status").map(String::as_str) == Some("503")
+            }),
+            "no completion event with the status: {events:#?}"
+        );
+        Ok(())
     }
 
     /// A connection the server closed while it sat idle in the pool must be replaced

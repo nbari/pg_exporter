@@ -66,7 +66,9 @@ pub struct Live {
 /// connection, and it spends all of that time retrying while the server refuses
 /// connections. A probe has to hear the `503` sooner, so the check has a deadline of
 /// its own, which covers both the connection and the ping.
-#[instrument(skip(pool), err, fields(db.system="postgresql", db.operation="ping", otel.kind="client"))]
+// No `err` here: each way to fail logs its own reason, and one failed probe is one
+// ERROR event. Probes repeat every few seconds for as long as an outage lasts.
+#[instrument(skip(pool), fields(db.system="postgresql", db.operation="ping", otel.kind="client"))]
 async fn check_database_health(pool: &PgPool, limit: Duration) -> Result<(), StatusCode> {
     let started = Instant::now();
 
@@ -121,8 +123,10 @@ async fn check_database_health(pool: &PgPool, limit: Duration) -> Result<(), Sta
 /// of them leave `/metrics` without a connection. Detached, the connection is closed
 /// here and its slot is free at once.
 ///
-/// The ping the pool sends after a successful check stays without a deadline: a server
-/// that answers the check and then stops can still hold that one slot.
+/// The ping the pool sends after a successful check stays without a deadline (`SQLx`
+/// issue 4349): a server that answers the check and then stops answering holds one slot
+/// per such check, as it does for a scrape's connections. That is left to the `SQLx`
+/// fix; see <https://github.com/nbari/pg_exporter/issues/61>.
 struct ProbeConnection(Option<PoolConnection<Postgres>>);
 
 impl ProbeConnection {

@@ -24,6 +24,9 @@ impl Visit for Fields {
     }
 }
 
+/// The key under which an event's level ("ERROR", "INFO", ...) is in its fields.
+pub(crate) const EVENT_LEVEL: &str = "event.level";
+
 #[derive(Debug)]
 pub(crate) struct SpanSnapshot {
     pub(crate) id: Id,
@@ -112,6 +115,10 @@ where
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
+        // Not a field of the event: the level it was logged at, under a name no event uses.
+        fields
+            .0
+            .insert(EVENT_LEVEL, event.metadata().level().to_string());
         let _ = self.0.send(Observation {
             name: event.metadata().name(),
             fields: fields.0,

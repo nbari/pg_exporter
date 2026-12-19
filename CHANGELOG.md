@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--health.timeout-ms` / `PG_EXPORTER_HEALTH_TIMEOUT_MS` (default 750 ms). It covers the
   ping as well, which had no time limit, and a connection whose ping failed, got no
   answer or was abandoned by the client is closed instead of holding a pool slot.
+  A failed check is also one ERROR line in the log now, not three.
   [#59](https://github.com/nbari/pg_exporter/issues/59)
 
 ## [0.25.0] - 2026-12-17
