@@ -33,7 +33,7 @@ Or download the latest release from the [releases page](https://github.com/nbari
 
 ### Debian and RPM packages
 
-Every release has a `.deb` and an `.rpm` for `amd64`/`x86_64` and `arm64`/`aarch64`. The
+Releases have a `.deb` and an `.rpm` for `amd64`/`x86_64` and `arm64`/`aarch64`. The
 package is named **`pg-exporter-rust`**: `pg-exporter-rust_X.Y.Z-1_amd64.deb` and
 `pg-exporter-rust-X.Y.Z-1.x86_64.rpm`. Install the downloaded file with the package
 manager, which also removes a package it replaces:
@@ -41,20 +41,34 @@ manager, which also removes a package it replaces:
     sudo apt install ./pg-exporter-rust_X.Y.Z-1_amd64.deb
     sudo dnf install ./pg-exporter-rust-X.Y.Z-1.x86_64.rpm
 
-The package installs the `pg_exporter` binary in `/usr/local/bin`, the
-`pg_exporter.service` unit and `/etc/pg_exporter/pg_exporter.env`, which holds the DSN
-and is kept when the package is upgraded.
+The package installs the `pg_exporter` binary in `/usr/local/bin`, the unit
+`/etc/systemd/system/pg_exporter.service` and `/etc/pg_exporter/pg_exporter.env`, which
+holds the DSN. The unit and the environment file are configuration files: an upgrade
+leaves an edited one alone. When the packaged file changed as well since the version you
+installed, `rpm` writes the new one next to yours as `.rpmnew`, and `dpkg` asks which to
+keep. An unattended `apt` cannot answer and stops there, so pass
+`-o Dpkg::Options::=--force-confold` to keep yours.
+
+The `.deb` enables and restarts the service. The `.rpm` runs no scripts: after installing
+or upgrading it, run `systemctl daemon-reload` and `systemctl restart pg_exporter`
+(`systemctl enable --now pg_exporter` the first time), and check `systemctl status
+pg_exporter`.
 
 Up to 0.25.0 the packages were named `pg-exporter` (`.deb`) and `pg_exporter` (`.rpm`).
 The PostgreSQL apt repository (PGDG) carries another project,
 [pgsty/pg_exporter](https://github.com/pgsty/pg_exporter), under the name `pg-exporter`,
 so on a host with that repository `apt upgrade` replaced this exporter with that one.
-Only the package name changed: the binary, the unit and the configuration paths are the
-same. Installing `pg-exporter-rust` removes an installed `pg-exporter` or `pg_exporter`
-0.x and keeps its `pg_exporter.env`. Because both projects install a `pg_exporter`
-command and a `pg_exporter.service`, `pg-exporter-rust` and the other project's
-`pg-exporter` cannot be installed together. Scripts that download the packages by file
-name need the new name.
+The binary, the unit and the configuration are where they were; the package has a new
+name and declares what it replaces. Installing `pg-exporter-rust` removes an installed
+`pg-exporter` or `pg_exporter` 0.x in the same transaction and keeps its edited
+`pg_exporter.env`. Because both projects install a `pg_exporter` command and a
+`pg_exporter.service`, `pg-exporter-rust` and the other project's `pg-exporter` cannot be
+installed together. Scripts that download the packages by file name need the new name.
+
+The other project also published `.rpm` files named `pg_exporter` below 1.0 (0.4 to
+0.7), and a package manager cannot tell those from this project's. Installing
+`pg-exporter-rust` removes such a package too. If you are not sure which one a host has,
+`rpm -qi pg_exporter` shows its URL before you install.
 
 Still on a `pg-exporter` 0.x `.deb`? Until you install `pg-exporter-rust`, this keeps apt
 from replacing it:

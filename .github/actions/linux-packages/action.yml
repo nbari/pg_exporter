@@ -63,6 +63,17 @@ runs:
     - id: info
       uses: ./.github/actions/crate-info
 
+    # The .rpm is checked by its header, which only rpm reads. The runner images carry
+    # it; one that does not gets it here, so the check below never runs without it.
+    - name: Make sure rpm is installed
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rpm > /dev/null; then
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends rpm
+        fi
+
     # The packages must exist, carry this version and be well-formed.
     - name: Check the packages
       shell: bash
@@ -82,7 +93,10 @@ runs:
           echo "::error::The .deb has version ${deb_version}, expected ${VERSION}."
           exit 1
         fi
-        dpkg-deb --contents "${debs[0]}" | grep -q "/bin/${PACKAGE}\$" || { echo "::error::The .deb does not install the ${PACKAGE} binary."; exit 1; }
+        # Read into a variable first: with pipefail, a grep -q that stops reading early
+        # can fail the pipeline through the writer's SIGPIPE.
+        deb_contents="$(dpkg-deb --contents "${debs[0]}")"
+        grep -q "/bin/${PACKAGE}\$" <<< "${deb_contents}" || { echo "::error::The .deb does not install the ${PACKAGE} binary."; exit 1; }
         [[ "${rpms[0]}" == *"${VERSION}"* ]] || { echo "::error::The .rpm name lacks version ${VERSION}."; exit 1; }
         # The runner is native for the target, so the packages must carry its architecture.
         deb_arch="$(dpkg-deb --field "${debs[0]}" Architecture)"
@@ -108,16 +122,29 @@ runs:
         done
         provides="$(dpkg-deb --field "${debs[0]}" Provides)"
         [[ -z "${provides}" ]] || { echo "::error::The .deb must not provide ${provides}: it is another project's name."; exit 1; }
+        deb_file="$(basename "${debs[0]}")"
+        [[ "${deb_file}" == "${LINUX_PACKAGE}_${VERSION}-1_${deb_arch}.deb" ]] || { echo "::error::The .deb is named ${deb_file}, expected ${LINUX_PACKAGE}_${VERSION}-1_${deb_arch}.deb."; exit 1; }
         rpm_file="$(basename "${rpms[0]}")"
         [[ "${rpm_file}" == "${LINUX_PACKAGE}-${VERSION}-1.${rpm_arch}.rpm" ]] || { echo "::error::The .rpm is named ${rpm_file}, expected ${LINUX_PACKAGE}-${VERSION}-1.${rpm_arch}.rpm."; exit 1; }
-        if command -v rpm > /dev/null; then
-          conflicts="$(rpm -qp --conflicts "${rpms[0]}" | LC_ALL=C sort | tr '\n' ' ')"
-          [[ "${conflicts}" == "pg-exporter pg_exporter " ]] || { echo "::error::The .rpm conflicts with: ${conflicts:-nothing}"; exit 1; }
-          obsoletes="$(rpm -qp --obsoletes "${rpms[0]}" | tr '\n' ' ')"
-          [[ "${obsoletes}" == "pg_exporter < 1 " ]] || { echo "::error::The .rpm obsoletes: ${obsoletes:-nothing}"; exit 1; }
-          # An upgrade must not overwrite the edited environment file.
-          env_flags="$(rpm -qp --queryformat '[%{FILENAMES} %{FILEFLAGS:fflags}\n]' "${rpms[0]}" | awk '$1 == "/etc/pg_exporter/pg_exporter.env" {print $2}')"
-          [[ "${env_flags}" == "cn" ]] || { echo "::error::The .rpm does not mark pg_exporter.env as config(noreplace): ${env_flags:-no flags}"; exit 1; }
-        else
-          echo "::warning::rpm is not installed here, so the relations of the .rpm were not read from the file; tests/packaging.rs checks them in Cargo.toml."
+        # The file name says nothing about the package inside, so the rest is read from
+        # the header of the .rpm.
+        command -v rpm > /dev/null || { echo "::error::rpm is not installed, so the .rpm cannot be checked."; exit 1; }
+        rpm_header="$(rpm -qp --queryformat '%{NAME} %{VERSION} %{RELEASE} %{ARCH}' "${rpms[0]}")"
+        [[ "${rpm_header}" == "${LINUX_PACKAGE} ${VERSION} 1 ${rpm_arch}" ]] || { echo "::error::The .rpm is ${rpm_header}, expected ${LINUX_PACKAGE} ${VERSION} 1 ${rpm_arch}."; exit 1; }
+        rpm_contents="$(rpm -qpl "${rpms[0]}")"
+        grep -q "/bin/${PACKAGE}\$" <<< "${rpm_contents}" || { echo "::error::The .rpm does not install the ${PACKAGE} binary."; exit 1; }
+        conflicts="$(rpm -qp --conflicts "${rpms[0]}" | LC_ALL=C sort | tr '\n' ' ')"
+        [[ "${conflicts}" == "pg-exporter pg_exporter " ]] || { echo "::error::The .rpm conflicts with: ${conflicts:-nothing}"; exit 1; }
+        obsoletes="$(rpm -qp --obsoletes "${rpms[0]}" | tr '\n' ' ')"
+        [[ "${obsoletes}" == "pg_exporter < 1 " ]] || { echo "::error::The .rpm obsoletes: ${obsoletes:-nothing}"; exit 1; }
+        # Another project's name must not be provided, as for the .deb.
+        rpm_provides="$(rpm -qp --provides "${rpms[0]}")"
+        if grep -E -q '^(pg-exporter|pg_exporter)( |$)' <<< "${rpm_provides}"; then
+          echo "::error::The .rpm provides another package's name."
+          exit 1
         fi
+        # An upgrade must not overwrite the edited environment file or the edited unit.
+        for config in /etc/pg_exporter/pg_exporter.env /etc/systemd/system/pg_exporter.service; do
+          flags="$(rpm -qp --queryformat '[%{FILENAMES} %{FILEFLAGS:fflags}\n]' "${rpms[0]}" | awk -v file="${config}" '$1 == file {print $2}')"
+          [[ "${flags}" == "cn" ]] || { echo "::error::The .rpm does not mark ${config} as config(noreplace): ${flags:-no flags}"; exit 1; }
+        done

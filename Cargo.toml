@@ -99,7 +99,9 @@ libc = "0.2"
 name = "pg-exporter-rust"
 assets = [
     { source = "target/release/pg_exporter", dest = "/usr/local/bin/pg_exporter", mode = "0755" },
-    { source = "contrib/systemd/pg_exporter.service", dest = "/etc/systemd/system/pg_exporter.service", mode = "0644" },
+    # Both are files an administrator edits (the account the service runs as, the DSN),
+    # and an upgrade must leave an edited one alone, as dpkg does with its conffiles.
+    { source = "contrib/systemd/pg_exporter.service", dest = "/etc/systemd/system/pg_exporter.service", mode = "0644", config = "noreplace" },
     { source = "contrib/systemd/pg_exporter.env.example", dest = "/etc/pg_exporter/pg_exporter.env", mode = "0640", config = "noreplace" },
 ]
 
@@ -108,7 +110,11 @@ assets = [
 pg-exporter = "*"
 pg_exporter = "*"
 
-# Only this project's 0.x, so that dnf replaces it and leaves any 1.x of that name alone.
+# This project's `pg_exporter` 0.x, so that dnf replaces it in one transaction and the
+# edited configuration survives (removing the old package by hand deletes it). A 1.x of
+# that name is left alone. The other project also published `pg_exporter` RPMs below 1.0
+# (0.4 to 0.7): RPM cannot tell the two apart, so installing this package over one of
+# those replaces it too. README.md says so.
 [package.metadata.generate-rpm.obsoletes]
 pg_exporter = "< 1"
 

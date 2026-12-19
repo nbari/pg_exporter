@@ -24,6 +24,23 @@ fn repository_file(path: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// A YAML or shell text without its comment lines: a check that is commented out is
+/// not a check, and must not count as one here.
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+#[test]
+fn a_commented_line_does_not_count() {
+    let text = "  run: |\n    # echo \"a.deb\"\n    echo \"b.deb\"\n";
+    let kept = without_comments(text);
+    assert!(!kept.contains("a.deb"));
+    assert!(kept.contains("echo \"b.deb\"\n"));
+}
+
 /// `[package.metadata]` of the crate, as Cargo reads it.
 fn package_metadata() -> Value {
     let output = Command::new(env!("CARGO"))
@@ -93,28 +110,33 @@ fn the_rpm_has_its_own_name_and_takes_over_from_pg_exporter() {
     );
     assert_eq!(rpm.get("provides"), None);
 
-    // Without the flag an upgrade writes the example over the edited environment file,
-    // DSN included.
-    let environment_file = rpm
+    // Without the flag an upgrade writes the packaged file over an edited one: the DSN
+    // in the environment file, the account in the unit.
+    let assets = rpm
         .get("assets")
         .and_then(Value::as_array)
-        .and_then(|assets| {
-            assets.iter().find(|asset| {
-                asset.get("dest") == Some(&Value::from("/etc/pg_exporter/pg_exporter.env"))
-            })
-        })
-        .expect("the .rpm installs pg_exporter.env");
-    assert_eq!(
-        environment_file.get("config"),
-        Some(&Value::from("noreplace"))
-    );
+        .expect("[package.metadata.generate-rpm] assets");
+    for path in [
+        "/etc/pg_exporter/pg_exporter.env",
+        "/etc/systemd/system/pg_exporter.service",
+    ] {
+        let asset = assets
+            .iter()
+            .find(|asset| asset.get("dest") == Some(&Value::from(path)))
+            .unwrap_or_else(|| panic!("the .rpm installs {path}"));
+        assert_eq!(
+            asset.get("config"),
+            Some(&Value::from("noreplace")),
+            "{path} must be config(noreplace)"
+        );
+    }
 }
 
 /// The release publishes an immutable set of files and stops when a file is missing or
 /// extra, so its list has to name the packages the way Cargo.toml does.
 #[test]
 fn the_workflows_and_the_docs_use_the_package_name() {
-    let release = repository_file(".github/workflows/release.yml");
+    let release = without_comments(&repository_file(".github/workflows/release.yml"));
     assert!(
         release.contains(&format!("linux_package={LINUX_PACKAGE}\n")),
         "release.yml: the expected release files must use {LINUX_PACKAGE}"
@@ -128,7 +150,9 @@ fn the_workflows_and_the_docs_use_the_package_name() {
         assert!(release.contains(file), "release.yml does not expect {file}");
     }
 
-    let action = repository_file(".github/actions/linux-packages/action.yml");
+    let action = without_comments(&repository_file(
+        ".github/actions/linux-packages/action.yml",
+    ));
     assert!(
         action.contains(&format!("default: {LINUX_PACKAGE}\n")),
         "the linux-packages action must check for {LINUX_PACKAGE}"

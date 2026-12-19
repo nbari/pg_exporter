@@ -145,7 +145,7 @@ Release workflow (workflow_dispatch on develop)
  build          x86_64 and aarch64, each on a native runner: the binary (run once,
                 --version must report the crate's version), the .deb (checked for its
                 name, version, binary, architecture and relations to `pg-exporter`), the
-                .rpm (checked by its file name and its relations) and the archive
+                .rpm (checked the same way, from its header, with `rpm`) and the archive
  crate          cargo package and a publish dry run; crates.io must not already hold this
                 version with other bytes; the .crate is a release file
  image          after build and crate: a multi-platform image made from the two binaries
@@ -166,8 +166,9 @@ binaries are built and run, the packages and archives are made, the two-platform
 `prebuilt` image is built and exported (not pushed), its index is checked and its amd64
 image run, and the crate goes through `cargo package` and a publish dry run. A break in
 any of them fails `CI OK` on the commit, before a release can start. What only a release
-does is publish: push the image, attest, create the GitHub release, upload to crates.io
-and move the image tags.
+does is check the complete set of release files against its expected list (after the
+image was pushed by its commit SHA) and publish: attest, create the GitHub release,
+upload to crates.io and move the image tags.
 
 Every action in the workflows is pinned to a commit. [Dependabot](.github/dependabot.yml)
 proposes version updates as pull requests into `sandbox`. Only the tests run on those
