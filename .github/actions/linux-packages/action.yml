@@ -112,14 +112,15 @@ runs:
         [[ "${rpms[0]}" == *".${rpm_arch}.rpm" ]] || { echo "::error::The .rpm is not for ${rpm_arch}."; exit 1; }
         # The packages are not named after the crate: PGDG's apt repository carries another
         # project as pg-exporter, and apt offered it as an upgrade of this one (issue #60).
-        # They must keep their own name, refuse to be installed next to that package, and
-        # take over from this project's packages of 0.25.0 and before.
+        # They must keep their own name and refuse to be installed next to that package.
+        # They must not replace it: the other project used the same names, so a package
+        # that took over from this project's 0.x would also remove an unrelated exporter.
         deb_name="$(dpkg-deb --field "${debs[0]}" Package)"
         [[ "${deb_name}" == "${LINUX_PACKAGE}" ]] || { echo "::error::The .deb is named ${deb_name}, expected ${LINUX_PACKAGE}."; exit 1; }
-        for field in Conflicts Replaces; do
-          value="$(dpkg-deb --field "${debs[0]}" "${field}")"
-          [[ "${value}" == "pg-exporter" ]] || { echo "::error::The .deb has ${field}: ${value:-nothing}, expected pg-exporter."; exit 1; }
-        done
+        value="$(dpkg-deb --field "${debs[0]}" Conflicts)"
+        [[ "${value}" == "pg-exporter" ]] || { echo "::error::The .deb has Conflicts: ${value:-nothing}, expected pg-exporter."; exit 1; }
+        replaces="$(dpkg-deb --field "${debs[0]}" Replaces)"
+        [[ -z "${replaces}" ]] || { echo "::error::The .deb must not replace ${replaces}: it could be another project's package."; exit 1; }
         provides="$(dpkg-deb --field "${debs[0]}" Provides)"
         [[ -z "${provides}" ]] || { echo "::error::The .deb must not provide ${provides}: it is another project's name."; exit 1; }
         deb_file="$(basename "${debs[0]}")"
@@ -135,8 +136,10 @@ runs:
         grep -q "/bin/${PACKAGE}\$" <<< "${rpm_contents}" || { echo "::error::The .rpm does not install the ${PACKAGE} binary."; exit 1; }
         conflicts="$(rpm -qp --conflicts "${rpms[0]}" | LC_ALL=C sort | tr '\n' ' ')"
         [[ "${conflicts}" == "pg-exporter pg_exporter " ]] || { echo "::error::The .rpm conflicts with: ${conflicts:-nothing}"; exit 1; }
+        # No Obsoletes: this project's former pg_exporter 0.x and the other project's
+        # cannot be told apart, and an unrelated package must not be removed.
         obsoletes="$(rpm -qp --obsoletes "${rpms[0]}" | tr '\n' ' ')"
-        [[ "${obsoletes}" == "pg_exporter < 1 " ]] || { echo "::error::The .rpm obsoletes: ${obsoletes:-nothing}"; exit 1; }
+        [[ -z "${obsoletes}" ]] || { echo "::error::The .rpm must not obsolete anything, it obsoletes: ${obsoletes}"; exit 1; }
         # Another project's name must not be provided, as for the .deb.
         rpm_provides="$(rpm -qp --provides "${rpms[0]}")"
         if grep -E -q '^(pg-exporter|pg_exporter)( |$)' <<< "${rpm_provides}"; then

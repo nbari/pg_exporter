@@ -4,8 +4,9 @@
 //! PGDG's apt repository carries another project, `pgsty/pg_exporter`, as `pg-exporter`.
 //! While this project's `.deb` had that name, apt offered the other project's 1.x as an
 //! upgrade of this exporter's 0.x and replaced it on `apt upgrade` (issue #60). The
-//! packages are named `pg-exporter-rust` since then, conflict with that name, and take
-//! over from this project's own packages of 0.25.0 and before.
+//! packages are named `pg-exporter-rust` since then and conflict with that name. They
+//! replace nothing by themselves: the other project used the same names, so a package
+//! that took over from this project's 0.x would also remove an unrelated exporter.
 #![allow(clippy::expect_used)]
 #![allow(clippy::panic)]
 
@@ -67,7 +68,7 @@ fn package_metadata() -> Value {
 }
 
 #[test]
-fn the_deb_has_its_own_name_and_takes_over_from_pg_exporter() {
+fn the_deb_has_its_own_name_and_only_conflicts_with_pg_exporter() {
     let metadata = package_metadata();
     let deb = metadata.get("deb").expect("[package.metadata.deb]");
 
@@ -75,7 +76,11 @@ fn the_deb_has_its_own_name_and_takes_over_from_pg_exporter() {
     // Both are needed for a takeover (Debian Policy 7.6.2): `Conflicts` alone leaves the
     // configuration file with the removed package, `Replaces` alone lets both be installed.
     assert_eq!(deb.get("conflicts"), Some(&Value::from(OTHER_PACKAGE)));
-    assert_eq!(deb.get("replaces"), Some(&Value::from(OTHER_PACKAGE)));
+    assert_eq!(
+        deb.get("replaces"),
+        None,
+        "the .deb must not take over from a package: it could remove another project's"
+    );
     assert_eq!(
         deb.get("provides"),
         None,
@@ -84,7 +89,7 @@ fn the_deb_has_its_own_name_and_takes_over_from_pg_exporter() {
 }
 
 #[test]
-fn the_rpm_has_its_own_name_and_takes_over_from_pg_exporter() {
+fn the_rpm_has_its_own_name_and_only_conflicts_with_pg_exporter() {
     let metadata = package_metadata();
     let rpm = metadata
         .get("generate-rpm")
@@ -102,11 +107,12 @@ fn the_rpm_has_its_own_name_and_takes_over_from_pg_exporter() {
             "the .rpm must conflict with every version of {name}"
         );
     }
-    // Versions below 1 only: those are this project's, and dnf replaces them. A 1.x of
-    // that name would be the other project's and is left alone.
+    // Nothing is replaced automatically: the other project published `pg_exporter`
+    // RPMs below 1.0 as well, and RPM cannot tell those from this project's.
     assert_eq!(
-        rpm.pointer("/obsoletes/pg_exporter"),
-        Some(&Value::from("< 1"))
+        rpm.get("obsoletes"),
+        None,
+        "the .rpm must not obsolete a package: it could remove another project's"
     );
     assert_eq!(rpm.get("provides"), None);
 

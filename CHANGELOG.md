@@ -15,14 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pgsty/pg_exporter, as `pg-exporter`, so on a host with that repository `apt upgrade`
   replaced this exporter's `pg-exporter` 0.x with that project's 1.x. The `pg_exporter`
   binary, `pg_exporter.service` and `/etc/pg_exporter/pg_exporter.env` stay where they
-  are. Installing the new package (`apt install ./pg-exporter-rust_...deb`,
-  `dnf install ./pg-exporter-rust-...rpm`) removes an installed `pg-exporter` or
-  `pg_exporter` 0.x and keeps its edited `pg_exporter.env`. It conflicts with the other
-  project's `pg-exporter`, which installs a command and a unit of the same names. The
-  `.rpm` also replaces the `pg_exporter` 0.4 to 0.7 packages that project published,
-  which cannot be told from this project's by name and version. Scripts that download
-  the packages by file name need the new name. See "Debian and RPM packages" in the
-  README. [#60](https://github.com/nbari/pg_exporter/issues/60)
+  are. The new package conflicts with `pg-exporter` and `pg_exporter`, whose packages
+  install a command and a unit of the same names, and it replaces nothing by itself: the
+  other project used both names too, and its packages cannot be told from this project's
+  0.x. **Remove the 0.x package before installing the new one** (`apt purge pg-exporter`,
+  `dnf remove pg_exporter`), after saving an edited `pg_exporter.env` and unit, which
+  that removal deletes. Scripts that download the packages by file name need the new
+  name. See "Debian and RPM packages" in the README for the steps.
+  [#60](https://github.com/nbari/pg_exporter/issues/60)
 - **The Dev Container runs with sshpod instead of DevPod.** `scripts/dev-up` and
   `scripts/dev-ssh` now drive [sshpod](https://www.sshpod.com), and the host needs
   rootless Podman, a Compose backend and sshpod. The workspace is for hosts where
