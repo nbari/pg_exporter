@@ -905,6 +905,25 @@ service discovery also lists targets that are not ready and only labels them
 to the Service's cluster IP does not reach a pod that is not ready, unless the Service
 sets `publishNotReadyAddresses`.
 
+### Known limitation: a PostgreSQL that stops answering can hold the pool's connections
+
+The exporter keeps at most three connections in its shared pool. When one is handed back
+after a scrape or a health check, the database library (SQLx) pings the server before it
+takes the connection back, and that ping has no time limit
+([launchbadge/sqlx#4349](https://github.com/launchbadge/sqlx/issues/4349)). If PostgreSQL
+stops answering without closing its connections (a frozen backend, a firewall that drops
+the flow, a host that lost power), each connection that was in use at that moment keeps
+its place in the pool until the server answers, the connection is closed, or the
+operating system gives up on it, which takes about 15 minutes with Linux defaults when
+the host is unreachable and does not happen at all while the host still acknowledges
+packets. With all three places taken, `/metrics` reports `pg_up 0` and `/health` answers
+`503`, even when new connections to PostgreSQL would work again. Restarting the exporter
+clears it.
+
+A failed `/health` check is not affected: its connection is closed, not handed back.
+The exporter does not work around the rest and waits for the fix in SQLx;
+[#61](https://github.com/nbari/pg_exporter/issues/61) tracks it.
+
 ## Systemd Boot Ordering
 
 For systemd deployments, ensure exporter startup is ordered after PostgreSQL to avoid early boot races:

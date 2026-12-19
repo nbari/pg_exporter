@@ -50,6 +50,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A failed check is also one ERROR line in the log now, not three.
   [#59](https://github.com/nbari/pg_exporter/issues/59)
 
+### Known issues
+
+- A PostgreSQL that stops answering without closing its connections can keep the three
+  connections of the shared pool taken until it answers again or the connections are
+  closed; `/metrics` then reports `pg_up 0` and `/health` answers `503`. The cause is in
+  SQLx, which pings a connection without a time limit when it goes back to the pool
+  ([launchbadge/sqlx#4349](https://github.com/launchbadge/sqlx/issues/4349)). The
+  exporter waits for the fix there and adds no workaround; see "Known limitation" in the
+  README. [#61](https://github.com/nbari/pg_exporter/issues/61)
+
 ## [0.25.0] - 2026-12-17
 
 ### Added
