@@ -89,14 +89,37 @@ x509-parser = "0.18"
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 libc = "0.2"
 
+# The Linux packages are not named after the crate. PGDG's apt repository carries
+# another project, pgsty/pg_exporter, as `pg-exporter`, and apt offered its 1.x as an
+# upgrade of this exporter's 0.x .deb (issue #60). The binary, the unit and the
+# configuration paths keep their names, and that is why the packages conflict with the
+# other project's: both own a `pg_exporter.service` and a `pg_exporter` command.
+# `tests/packaging.rs` holds these names and the release workflow's file list together.
 [package.metadata.generate-rpm]
+name = "pg-exporter-rust"
 assets = [
     { source = "target/release/pg_exporter", dest = "/usr/local/bin/pg_exporter", mode = "0755" },
     { source = "contrib/systemd/pg_exporter.service", dest = "/etc/systemd/system/pg_exporter.service", mode = "0644" },
-    { source = "contrib/systemd/pg_exporter.env.example", dest = "/etc/pg_exporter/pg_exporter.env", mode = "0640" },
+    { source = "contrib/systemd/pg_exporter.env.example", dest = "/etc/pg_exporter/pg_exporter.env", mode = "0640", config = "noreplace" },
 ]
 
+# `pg-exporter` is the other project's RPM; `pg_exporter` was this project's until 0.25.0.
+[package.metadata.generate-rpm.conflicts]
+pg-exporter = "*"
+pg_exporter = "*"
+
+# Only this project's 0.x, so that dnf replaces it and leaves any 1.x of that name alone.
+[package.metadata.generate-rpm.obsoletes]
+pg_exporter = "< 1"
+
+# `Replaces` with `Conflicts` is how one package takes over from another (Debian Policy
+# 7.6.2): apt removes an installed `pg-exporter`, this project's 0.x or the other
+# project's, and the new package takes over the configuration file. There is no
+# `Provides`: this is not what a dependency on `pg-exporter` asks for.
 [package.metadata.deb]
+name = "pg-exporter-rust"
+conflicts = "pg-exporter"
+replaces = "pg-exporter"
 assets = [
   ["target/release/pg_exporter", "/usr/local/bin/pg_exporter", "755"],
   ["contrib/systemd/pg_exporter.service", "/etc/systemd/system/pg_exporter.service", "644"],

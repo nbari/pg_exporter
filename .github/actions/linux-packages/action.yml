@@ -9,6 +9,12 @@ inputs:
   package:
     description: Package (binary) name.
     required: true
+  linux-package:
+    description: >-
+      Name of the .deb and the .rpm, as Cargo.toml gives it in [package.metadata.deb] and
+      [package.metadata.generate-rpm].
+    required: false
+    default: pg-exporter-rust
   out:
     description: Directory that receives the .rpm and .deb files.
     required: false
@@ -63,6 +69,7 @@ runs:
       env:
         OUT: ${{ inputs.out }}
         PACKAGE: ${{ inputs.package }}
+        LINUX_PACKAGE: ${{ inputs.linux-package }}
         VERSION: ${{ steps.info.outputs.version }}
       run: |
         set -euo pipefail
@@ -89,3 +96,28 @@ runs:
           *) echo "::error::Unsupported runner architecture $(uname -m)."; exit 1 ;;
         esac
         [[ "${rpms[0]}" == *".${rpm_arch}.rpm" ]] || { echo "::error::The .rpm is not for ${rpm_arch}."; exit 1; }
+        # The packages are not named after the crate: PGDG's apt repository carries another
+        # project as pg-exporter, and apt offered it as an upgrade of this one (issue #60).
+        # They must keep their own name, refuse to be installed next to that package, and
+        # take over from this project's packages of 0.25.0 and before.
+        deb_name="$(dpkg-deb --field "${debs[0]}" Package)"
+        [[ "${deb_name}" == "${LINUX_PACKAGE}" ]] || { echo "::error::The .deb is named ${deb_name}, expected ${LINUX_PACKAGE}."; exit 1; }
+        for field in Conflicts Replaces; do
+          value="$(dpkg-deb --field "${debs[0]}" "${field}")"
+          [[ "${value}" == "pg-exporter" ]] || { echo "::error::The .deb has ${field}: ${value:-nothing}, expected pg-exporter."; exit 1; }
+        done
+        provides="$(dpkg-deb --field "${debs[0]}" Provides)"
+        [[ -z "${provides}" ]] || { echo "::error::The .deb must not provide ${provides}: it is another project's name."; exit 1; }
+        rpm_file="$(basename "${rpms[0]}")"
+        [[ "${rpm_file}" == "${LINUX_PACKAGE}-${VERSION}-1.${rpm_arch}.rpm" ]] || { echo "::error::The .rpm is named ${rpm_file}, expected ${LINUX_PACKAGE}-${VERSION}-1.${rpm_arch}.rpm."; exit 1; }
+        if command -v rpm > /dev/null; then
+          conflicts="$(rpm -qp --conflicts "${rpms[0]}" | LC_ALL=C sort | tr '\n' ' ')"
+          [[ "${conflicts}" == "pg-exporter pg_exporter " ]] || { echo "::error::The .rpm conflicts with: ${conflicts:-nothing}"; exit 1; }
+          obsoletes="$(rpm -qp --obsoletes "${rpms[0]}" | tr '\n' ' ')"
+          [[ "${obsoletes}" == "pg_exporter < 1 " ]] || { echo "::error::The .rpm obsoletes: ${obsoletes:-nothing}"; exit 1; }
+          # An upgrade must not overwrite the edited environment file.
+          env_flags="$(rpm -qp --queryformat '[%{FILENAMES} %{FILEFLAGS:fflags}\n]' "${rpms[0]}" | awk '$1 == "/etc/pg_exporter/pg_exporter.env" {print $2}')"
+          [[ "${env_flags}" == "cn" ]] || { echo "::error::The .rpm does not mark pg_exporter.env as config(noreplace): ${env_flags:-no flags}"; exit 1; }
+        else
+          echo "::warning::rpm is not installed here, so the relations of the .rpm were not read from the file; tests/packaging.rs checks them in Cargo.toml."
+        fi

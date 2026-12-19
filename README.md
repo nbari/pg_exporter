@@ -31,6 +31,39 @@ Install via Cargo:
 
 Or download the latest release from the [releases page](https://github.com/nbari/pg_exporter/releases/latest).
 
+### Debian and RPM packages
+
+Every release has a `.deb` and an `.rpm` for `amd64`/`x86_64` and `arm64`/`aarch64`. The
+package is named **`pg-exporter-rust`**: `pg-exporter-rust_X.Y.Z-1_amd64.deb` and
+`pg-exporter-rust-X.Y.Z-1.x86_64.rpm`. Install the downloaded file with the package
+manager, which also removes a package it replaces:
+
+    sudo apt install ./pg-exporter-rust_X.Y.Z-1_amd64.deb
+    sudo dnf install ./pg-exporter-rust-X.Y.Z-1.x86_64.rpm
+
+The package installs the `pg_exporter` binary in `/usr/local/bin`, the
+`pg_exporter.service` unit and `/etc/pg_exporter/pg_exporter.env`, which holds the DSN
+and is kept when the package is upgraded.
+
+Up to 0.25.0 the packages were named `pg-exporter` (`.deb`) and `pg_exporter` (`.rpm`).
+The PostgreSQL apt repository (PGDG) carries another project,
+[pgsty/pg_exporter](https://github.com/pgsty/pg_exporter), under the name `pg-exporter`,
+so on a host with that repository `apt upgrade` replaced this exporter with that one.
+Only the package name changed: the binary, the unit and the configuration paths are the
+same. Installing `pg-exporter-rust` removes an installed `pg-exporter` or `pg_exporter`
+0.x and keeps its `pg_exporter.env`. Because both projects install a `pg_exporter`
+command and a `pg_exporter.service`, `pg-exporter-rust` and the other project's
+`pg-exporter` cannot be installed together. Scripts that download the packages by file
+name need the new name.
+
+Still on a `pg-exporter` 0.x `.deb`? Until you install `pg-exporter-rust`, this keeps apt
+from replacing it:
+
+    # /etc/apt/preferences.d/pg-exporter.pref
+    Package: pg-exporter
+    Pin: release o=apt.postgresql.org
+    Pin-Priority: -1
+
 ### Docker/Podman
 
 Container images are available at `ghcr.io/nbari/pg_exporter`:

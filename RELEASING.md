@@ -81,8 +81,8 @@ For version `X.Y.Z`:
 - **GitHub release** `X.Y.Z` (this creates the tag), with:
   - `pg_exporter-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` and
     `pg_exporter-X.Y.Z-aarch64-unknown-linux-musl.tar.gz` (static binaries)
-  - `pg_exporter-X.Y.Z-1.x86_64.rpm` and `pg_exporter-X.Y.Z-1.aarch64.rpm`
-  - `pg-exporter_X.Y.Z-1_amd64.deb` and `pg-exporter_X.Y.Z-1_arm64.deb`
+  - `pg-exporter-rust-X.Y.Z-1.x86_64.rpm` and `pg-exporter-rust-X.Y.Z-1.aarch64.rpm`
+  - `pg-exporter-rust_X.Y.Z-1_amd64.deb` and `pg-exporter-rust_X.Y.Z-1_arm64.deb`
   - `pg_exporter-X.Y.Z.crate`, the package published to crates.io
   - `SHA256SUMS` for all of them, plus a build-provenance attestation for every file
 - **crates.io**: `pg_exporter X.Y.Z`
@@ -144,8 +144,8 @@ Release workflow (workflow_dispatch on develop)
                 Rust `stable` is resolved to an exact version, used by every Rust job
  build          x86_64 and aarch64, each on a native runner: the binary (run once,
                 --version must report the crate's version), the .deb (checked for its
-                version, binary and architecture), the .rpm (checked by its file name)
-                and the archive
+                name, version, binary, architecture and relations to `pg-exporter`), the
+                .rpm (checked by its file name and its relations) and the archive
  crate          cargo package and a publish dry run; crates.io must not already hold this
                 version with other bytes; the .crate is a release file
  image          after build and crate: a multi-platform image made from the two binaries

@@ -398,22 +398,23 @@ jobs:
 
       # An immutable release cannot be completed later, so the file set is checked first.
       # Keep this list in step with the build matrix: a missing or extra file stops the
-      # release. The Debian package name spells the underscore as a hyphen.
+      # release. The .deb and the .rpm are not named after the crate: see
+      # [package.metadata.deb] in Cargo.toml. tests/packaging.rs compares the names.
       - name: Check the release files
         shell: bash
         run: |
           set -euo pipefail
-          deb="${PACKAGE//_/-}"
+          linux_package=pg-exporter-rust
           expected="$(
             {
               for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
                 echo "${PACKAGE}-${VERSION}-${target}.tar.gz"
               done
               echo "${PACKAGE}-${VERSION}.crate"
-              echo "${deb}_${VERSION}-1_amd64.deb"
-              echo "${deb}_${VERSION}-1_arm64.deb"
-              echo "${PACKAGE}-${VERSION}-1.x86_64.rpm"
-              echo "${PACKAGE}-${VERSION}-1.aarch64.rpm"
+              echo "${linux_package}_${VERSION}-1_amd64.deb"
+              echo "${linux_package}_${VERSION}-1_arm64.deb"
+              echo "${linux_package}-${VERSION}-1.x86_64.rpm"
+              echo "${linux_package}-${VERSION}-1.aarch64.rpm"
             } | LC_ALL=C sort
           )"
           actual="$(find dist -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)"

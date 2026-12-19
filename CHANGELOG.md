@@ -7,7 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- **The Linux packages are renamed to `pg-exporter-rust`**:
+  `pg-exporter-rust_X.Y.Z-1_amd64.deb` and `pg-exporter-rust-X.Y.Z-1.x86_64.rpm` (also
+  `arm64`/`aarch64`). The PostgreSQL apt repository (PGDG) carries another project,
+  pgsty/pg_exporter, as `pg-exporter`, so on a host with that repository `apt upgrade`
+  replaced this exporter's `pg-exporter` 0.x with that project's 1.x. Only the package
+  name changes: the `pg_exporter` binary, `pg_exporter.service` and
+  `/etc/pg_exporter/pg_exporter.env` stay where they are. Installing the new package
+  (`apt install ./pg-exporter-rust_...deb`, `dnf install ./pg-exporter-rust-...rpm`)
+  removes an installed `pg-exporter` or `pg_exporter` 0.x and keeps its edited
+  `pg_exporter.env`. It conflicts with the other project's `pg-exporter`, which installs
+  a command and a unit of the same names. Scripts that download the packages by file
+  name need the new name. [#60](https://github.com/nbari/pg_exporter/issues/60)
+
 ### Fixed
+
+- Keep an edited `/etc/pg_exporter/pg_exporter.env` when the `.rpm` is upgraded. The
+  file was not marked as configuration, so every upgrade wrote the example over it, DSN
+  included. [#60](https://github.com/nbari/pg_exporter/issues/60)
 
 - Answer `/health` with `503` within 750 ms while PostgreSQL is unreachable. It waited
   for the shared pool's `--scrape.connect-timeout-ms` (5 s), so a Kubernetes readiness
