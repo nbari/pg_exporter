@@ -942,17 +942,26 @@ sets `publishNotReadyAddresses`.
 ### Known limitation: a PostgreSQL that stops answering can hold the pool's connections
 
 The exporter keeps at most three connections in its shared pool. When one is handed back
-after a scrape or a health check, the database library (SQLx) pings the server before it
-takes the connection back, and that ping has no time limit
+after a scrape or a successful health check, the database library (SQLx) pings the
+server before it takes the connection back, and that ping has no time limit
 ([launchbadge/sqlx#4349](https://github.com/launchbadge/sqlx/issues/4349)). If PostgreSQL
-stops answering without closing its connections (a frozen backend, a firewall that drops
-the flow, a host that lost power), each connection that was in use at that moment keeps
-its place in the pool until the server answers, the connection is closed, or the
-operating system gives up on it, which takes about 15 minutes with Linux defaults when
-the host is unreachable and does not happen at all while the host still acknowledges
-packets. With all three places taken, `/metrics` reports `pg_up 0` and `/health` answers
-`503`, even when new connections to PostgreSQL would work again. Restarting the exporter
-clears it.
+has stopped answering without closing its connections (a frozen backend, a firewall that
+drops the flow, a host that lost power), a connection handed back then keeps its place
+in the pool for as long as its ping waits:
+
+- An answer ends the wait and the connection is reused.
+- An error or a closed connection ends it too: the connection is dropped and its place
+  is free.
+- When nothing acknowledges the ping's packets, the operating system reports an error
+  after its retransmissions, about 15 minutes at the earliest with Linux defaults
+  (`net.ipv4.tcp_retries2`).
+- While the host still acknowledges packets but PostgreSQL does not answer, nothing
+  ends the wait.
+
+With all three places taken the exporter cannot get a connection, even if new
+connections to PostgreSQL would work again: `/health` answers `503`, and `/metrics`
+reports `pg_up 0`, or answers `503` while another scrape is still waiting. Restarting
+the exporter clears it.
 
 A failed `/health` check is not affected: its connection is closed, not handed back.
 The exporter does not work around the rest and waits for the fix in SQLx;
