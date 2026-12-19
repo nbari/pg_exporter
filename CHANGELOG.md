@@ -37,12 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file was not marked as configuration, so every upgrade wrote the example over it, DSN
   included. [#60](https://github.com/nbari/pg_exporter/issues/60)
 
-- Answer `/health` with `503` within 750 ms while PostgreSQL is unreachable. It waited
-  for the shared pool's `--scrape.connect-timeout-ms` (5 s), so a Kubernetes readiness
-  probe with `timeoutSeconds` of 5 or less, the default of 1 s included, reported a
-  timeout and never saw the `503`. The check has its own deadline now,
-  `--health.timeout-ms` / `PG_EXPORTER_HEALTH_TIMEOUT_MS`. It covers the ping as well,
-  which had no time limit. [#59](https://github.com/nbari/pg_exporter/issues/59)
+- Answer `/health` with `503` after about 750 ms while PostgreSQL is unreachable. It
+  waited for the shared pool's `--scrape.connect-timeout-ms` (5 s), so a Kubernetes
+  readiness probe with `timeoutSeconds` of 5 or less, the default of 1 s included,
+  reported a timeout and never saw the `503`. The check has its own deadline now,
+  `--health.timeout-ms` / `PG_EXPORTER_HEALTH_TIMEOUT_MS` (default 750 ms). It covers the
+  ping as well, which had no time limit, and a connection whose ping failed, got no
+  answer or was abandoned by the client is closed instead of holding a pool slot.
+  [#59](https://github.com/nbari/pg_exporter/issues/59)
 
 ## [0.25.0] - 2026-12-17
 

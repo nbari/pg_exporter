@@ -113,7 +113,7 @@ async fn test_health_endpoint_returns_503_when_db_down() -> Result<()> {
     let port = common::get_available_port();
     let unavailable_db_port = common::get_available_port();
     let dsn = SecretString::from(format!(
-        "postgresql://postgres:postgres@localhost:{unavailable_db_port}/postgres"
+        "postgresql://postgres:postgres@127.0.0.1:{unavailable_db_port}/postgres?hostaddr=127.0.0.1"
     ));
 
     let handle = tokio::spawn(async move {
@@ -206,7 +206,7 @@ async fn test_livez_endpoint_stays_ok_when_db_down() -> Result<()> {
     let port = common::get_available_port();
     let unavailable_db_port = common::get_available_port();
     let dsn = SecretString::from(format!(
-        "postgresql://postgres:postgres@localhost:{unavailable_db_port}/postgres"
+        "postgresql://postgres:postgres@127.0.0.1:{unavailable_db_port}/postgres?hostaddr=127.0.0.1"
     ));
 
     let handle = tokio::spawn(async move {

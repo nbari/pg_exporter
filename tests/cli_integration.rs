@@ -346,10 +346,13 @@ async fn test_binary_exposes_health_endpoint() -> Result<()> {
 }
 
 /// `--health.timeout-ms` is the deadline of `/health`: with a server that accepts the
-/// connection and never answers, the 503 comes after the configured time, not after the
-/// pool's five seconds.
+/// connection and never answers, the 503 comes after the configured time. The value is
+/// above the default (750 ms) and below the pool's five seconds, so an ignored flag
+/// answers too early and a missing deadline too late.
 #[tokio::test]
 async fn test_binary_health_timeout_flag_bounds_the_answer() -> Result<()> {
+    const DEADLINE: Duration = Duration::from_millis(1500);
+
     // Never accepted: the kernel completes the handshake and nothing is ever read.
     let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
     let dsn = format!(
@@ -360,7 +363,13 @@ async fn test_binary_health_timeout_flag_bounds_the_answer() -> Result<()> {
 
     let child = Command::new(get_binary_path())
         .args(["--port", &port.to_string(), "--dsn", &dsn])
-        .args(["--health.timeout-ms", "300"])
+        .args(["--health.timeout-ms", &DEADLINE.as_millis().to_string()])
+        // The environment of whoever runs the suite must not choose the server (a DSN
+        // file has priority over `--dsn`) or the two timeouts this test is about.
+        .env_remove("PG_EXPORTER_DSN_FILE")
+        .env_remove("PG_EXPORTER_DSN")
+        .env_remove("PG_EXPORTER_HEALTH_TIMEOUT_MS")
+        .env_remove("PG_EXPORTER_CONNECT_TIMEOUT_MS")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
@@ -380,12 +389,12 @@ async fn test_binary_health_timeout_flag_bounds_the_answer() -> Result<()> {
 
     assert_eq!(response.status(), 503);
     assert!(
-        elapsed >= Duration::from_millis(300),
-        "/health answered after {elapsed:?}, before its deadline"
+        elapsed >= DEADLINE,
+        "/health answered after {elapsed:?}, before its deadline of {DEADLINE:?}"
     );
     assert!(
-        elapsed < Duration::from_millis(2500),
-        "/health took {elapsed:?} with --health.timeout-ms 300"
+        elapsed < Duration::from_millis(4000),
+        "/health took {elapsed:?} with a deadline of {DEADLINE:?}"
     );
 
     Ok(())

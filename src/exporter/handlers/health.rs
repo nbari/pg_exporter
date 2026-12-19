@@ -7,7 +7,7 @@ use axum::{
 };
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
-use sqlx::{Connection, PgPool};
+use sqlx::{Connection, PgPool, Postgres, pool::PoolConnection};
 use std::time::Duration;
 use tokio::time::{Instant, timeout};
 use tracing::{debug, error, info_span, instrument};
@@ -74,7 +74,7 @@ async fn check_database_health(pool: &PgPool, limit: Duration) -> Result<(), Sta
     // the acquire holds no connection yet, or one it was still testing, which is closed.
     let acquire_span = info_span!("db.acquire");
     let mut conn = match timeout(limit, pool.acquire().instrument(acquire_span)).await {
-        Ok(Ok(conn)) => conn,
+        Ok(Ok(conn)) => ProbeConnection(Some(conn)),
         Ok(Err(error)) => {
             let error = printable_connect_error(&error);
             error!(%error, "Failed to acquire database connection");
@@ -93,23 +93,56 @@ async fn check_database_health(pool: &PgPool, limit: Duration) -> Result<(), Sta
     let ping_span = info_span!("db.ping");
     let remaining = limit.saturating_sub(started.elapsed());
     match timeout(remaining, conn.ping().instrument(ping_span)).await {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(())) => {
+            conn.back_to_the_pool();
+            Ok(())
+        }
         Ok(Err(error)) => {
             error!(%error, "Failed to ping database");
             Err(StatusCode::SERVICE_UNAVAILABLE)
         }
         Err(_) => {
-            // The connection owes an answer, so it must not go back to the pool. A
-            // dropped pool connection is pinged once more before it is taken back, with
-            // no deadline, and it keeps one of the pool's few slots until then: a
-            // server that stopped answering would cost a slot per probe. Detached, it
-            // is closed here and the slot is free at once.
-            drop(conn.detach());
             error!(
                 timeout = ?limit,
                 "Database did not answer the ping within --health.timeout-ms"
             );
             Err(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
+}
+
+/// The connection of one check. It goes back to the pool only after its ping was
+/// answered; in every other case it is closed when this is dropped.
+///
+/// A dropped pool connection is pinged once more before the pool takes it back, with no
+/// deadline, and it keeps one of the pool's few slots until then. A connection that owes
+/// an answer, that failed its ping, or whose request was abandoned by the client half
+/// way would so cost a slot per probe for as long as the server stays silent, and three
+/// of them leave `/metrics` without a connection. Detached, the connection is closed
+/// here and its slot is free at once.
+///
+/// The ping the pool sends after a successful check stays without a deadline: a server
+/// that answers the check and then stops can still hold that one slot.
+struct ProbeConnection(Option<PoolConnection<Postgres>>);
+
+impl ProbeConnection {
+    async fn ping(&mut self) -> Result<(), sqlx::Error> {
+        match self.0.as_mut() {
+            Some(conn) => conn.ping().await,
+            // Not reached: only `back_to_the_pool` and `drop` take the connection.
+            None => Err(sqlx::Error::PoolClosed),
+        }
+    }
+
+    fn back_to_the_pool(mut self) {
+        drop(self.0.take());
+    }
+}
+
+impl Drop for ProbeConnection {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take() {
+            drop(conn.detach());
         }
     }
 }
@@ -270,6 +303,11 @@ mod tests {
             elapsed < DEFAULT_PROBE_TIMEOUT,
             "answered after {elapsed:?}; the pool's own deadline is {POOL_ACQUIRE_TIMEOUT:?}"
         );
+        // Not sooner either: the check waits its whole deadline for the server.
+        assert!(
+            elapsed >= limit,
+            "answered after {elapsed:?}, before the deadline of {limit:?}"
+        );
         assert_eq!(pool.size(), 0, "no connection slot is kept");
         Ok(())
     }
@@ -292,6 +330,11 @@ mod tests {
         assert!(
             elapsed < DEFAULT_PROBE_TIMEOUT,
             "answered after {elapsed:?}; the pool's own deadline is {POOL_ACQUIRE_TIMEOUT:?}"
+        );
+        // Not sooner either: the check waits its whole deadline for the server.
+        assert!(
+            elapsed >= limit,
+            "answered after {elapsed:?}, before the deadline of {limit:?}"
         );
         assert_eq!(pool.size(), 0, "no connection slot is kept");
         Ok(())
@@ -374,6 +417,41 @@ mod tests {
         }
     }
 
+    /// Where the relay connects: the server of the test DSN, as a host name and a port.
+    /// `None`, with the reason printed, when the test cannot run here.
+    ///
+    /// The relay dials the host name itself, so that name is checked on its own: the
+    /// DSN may have been accepted for a `hostaddr`, which the relay does not follow.
+    async fn relay_upstream() -> anyhow::Result<Option<(PgConnectOptions, (String, u16))>> {
+        let dsn = crate::test_dsn::test_dsn();
+        let options = PgConnectOptions::from_str(&dsn)?;
+        if options.get_socket().is_some() || std::env::var_os("PGHOSTADDR").is_some() {
+            eprintln!("skipping: the relay needs a DSN with a TCP host name and no PGHOSTADDR");
+            return Ok(None);
+        }
+        let upstream = (options.get_host().to_owned(), options.get_port());
+        let host = if upstream.0.contains(':') {
+            format!("[{}]", upstream.0)
+        } else {
+            upstream.0.clone()
+        };
+        if !crate::test_dsn::target_is_allowed(&format!(
+            "postgresql://{host}:{}/postgres",
+            upstream.1
+        )) {
+            eprintln!("skipping: the host name of the test DSN is not this machine");
+            return Ok(None);
+        }
+        if TcpStream::connect((upstream.0.as_str(), upstream.1))
+            .await
+            .is_err()
+        {
+            eprintln!("skipping: PostgreSQL is not reachable");
+            return Ok(None);
+        }
+        Ok(Some((options, upstream)))
+    }
+
     /// A server that stops answering an open connection must cost no pool slot. The pool
     /// pings a dropped connection before it takes it back, with no deadline, and the slot
     /// stays taken meanwhile: three such probes would leave `/metrics` without a
@@ -381,23 +459,9 @@ mod tests {
     /// as the server answers.
     #[tokio::test]
     async fn a_server_that_stops_answering_costs_no_pool_slot() -> anyhow::Result<()> {
-        let dsn = crate::test_dsn::test_dsn();
-        let options = PgConnectOptions::from_str(&dsn)?;
-        if options.get_socket().is_some()
-            || dsn.contains("hostaddr=")
-            || std::env::var_os("PGHOSTADDR").is_some()
-        {
-            eprintln!("skipping: the relay needs a DSN with a TCP host name and no hostaddr");
+        let Some((options, upstream)) = relay_upstream().await? else {
             return Ok(());
-        }
-        let upstream = (options.get_host().to_owned(), options.get_port());
-        if TcpStream::connect((upstream.0.as_str(), upstream.1))
-            .await
-            .is_err()
-        {
-            eprintln!("skipping: PostgreSQL is not reachable");
-            return Ok(());
-        }
+        };
 
         let patient = Duration::from_secs(10);
         let limit = Duration::from_millis(300);
@@ -420,18 +484,82 @@ mod tests {
 
             relay.stall(true);
             let started = Instant::now();
-            let result = check_database_health(&pool, limit).await;
+            // Bounded from outside: a check that lost its deadline fails here, it does
+            // not hang the test.
+            let result = timeout(
+                POOL_ACQUIRE_TIMEOUT / 2,
+                check_database_health(&pool, limit),
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "no answer {:?} after a deadline of {limit:?} \
+                     (test_before_acquire: {test_before_acquire})",
+                    started.elapsed()
+                )
+            })?;
             let elapsed = started.elapsed();
             assert_eq!(result, Err(StatusCode::SERVICE_UNAVAILABLE));
             assert!(
-                elapsed < POOL_ACQUIRE_TIMEOUT / 2,
-                "answered after {elapsed:?} with a deadline of {limit:?} \
+                elapsed >= limit,
+                "answered after {elapsed:?}, before the deadline of {limit:?} \
                  (test_before_acquire: {test_before_acquire})"
             );
             assert_eq!(
                 pool.size(),
                 0,
                 "the unanswered connection still holds a pool slot \
+                 (test_before_acquire: {test_before_acquire})"
+            );
+
+            relay.stall(false);
+            assert_eq!(
+                check_database_health(&pool, patient).await,
+                Ok(()),
+                "healthy again once the server answers \
+                 (test_before_acquire: {test_before_acquire})"
+            );
+
+            pool.close().await;
+        }
+        Ok(())
+    }
+
+    /// A client that gives up half way, as a probe does at its `timeoutSeconds`, drops
+    /// the check while it waits for the server. The connection it held must not go to
+    /// the pool's own unbounded ping either.
+    #[tokio::test]
+    async fn an_abandoned_check_costs_no_pool_slot() -> anyhow::Result<()> {
+        let Some((options, upstream)) = relay_upstream().await? else {
+            return Ok(());
+        };
+        let patient = Duration::from_secs(10);
+
+        for test_before_acquire in [true, false] {
+            let relay = StallableRelay::start(upstream.clone()).await?;
+            let pool = local_pool(options.clone(), relay.port, test_before_acquire);
+
+            assert_eq!(check_database_health(&pool, patient).await, Ok(()));
+            for _ in 0..500 {
+                if pool.num_idle() == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(pool.num_idle(), 1, "the checked connection is pooled");
+
+            relay.stall(true);
+            // The check has ten seconds; its caller leaves after a fraction of them.
+            let abandoned = timeout(
+                Duration::from_millis(200),
+                check_database_health(&pool, patient),
+            )
+            .await;
+            assert!(abandoned.is_err(), "the stalled check was still waiting");
+            assert_eq!(
+                pool.size(),
+                0,
+                "the abandoned connection still holds a pool slot \
                  (test_before_acquire: {test_before_acquire})"
             );
 

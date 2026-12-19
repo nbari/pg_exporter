@@ -367,8 +367,8 @@ Every connection the exporter opens to scrape metrics gets timeout defaults:
 * whole `/metrics` scrape timeout `15000 ms` via `--scrape.timeout-ms` / `PG_EXPORTER_SCRAPE_TIMEOUT_MS`
 
 The connect/acquire timeout bounds DNS, TCP, TLS, authentication, and shared-pool
-connection acquisition before PostgreSQL can enforce server-side timeouts. `/health` does
-not wait that long: it has a shorter deadline of its own, `--health.timeout-ms` (see
+connection acquisition before PostgreSQL can enforce server-side timeouts. `/health` has
+a deadline of its own, `--health.timeout-ms`, which is shorter by default (see
 [Health endpoints and Kubernetes probes](#health-endpoints-and-kubernetes-probes)).
 Scrape queries normally take weak `AccessShareLock`s, but a concurrent
 `AccessExclusiveLock` (routine DDL such as `ALTER TABLE`, `VACUUM FULL`, `REINDEX`,
@@ -791,15 +791,22 @@ visibly when the current collector data cannot be trusted:
 | `/livez` | The HTTP server and the runtime respond. It does not connect to PostgreSQL. | `200` |
 | `/health` | The above, plus a connection to PostgreSQL and a ping. | `200`, or `503` when PostgreSQL cannot be reached within `--health.timeout-ms` |
 
-`/health` waits at most `--health.timeout-ms` / `PG_EXPORTER_HEALTH_TIMEOUT_MS` (default
-`750` ms) for PostgreSQL and then answers `503`. The deadline covers getting a connection
-from the shared pool, opening one when none is idle, and the ping. It is separate from
-`--scrape.connect-timeout-ms`, which a scrape waits for a connection, and it stays below
-one second so that the answer arrives inside a Kubernetes probe that sets no
-`timeoutSeconds` (1 s): the kubelet then records the `503`, not a probe timeout. If
-PostgreSQL is far away, or scrapes keep all three pool connections busy for longer than
-that, raise the value and set the probe's `timeoutSeconds` above it. A value above
-`--scrape.connect-timeout-ms` has no effect, because the pool gives up first.
+`/health` gives PostgreSQL `--health.timeout-ms` / `PG_EXPORTER_HEALTH_TIMEOUT_MS`
+(default `750` ms) and then answers `503`. The deadline covers getting a connection from
+the shared pool, opening one when none is idle, and the ping. It is the time the check
+waits for the database, not a promise about the HTTP response, which leaves a few
+milliseconds later and later still on a loaded machine. The default stays below one
+second so that the answer normally arrives inside a Kubernetes probe that sets no
+`timeoutSeconds` (1 s): the kubelet then records the `503`, not a probe timeout. A `503`
+also means that PostgreSQL answered the ping with an error, or that scrapes kept all
+three pool connections busy for the whole deadline. If PostgreSQL is far away, or the
+pool is often busy that long, raise the value and set the probe's `timeoutSeconds` above
+it.
+
+Getting a connection is bounded by `--scrape.connect-timeout-ms` as well, and the earlier
+of the two ends the wait; the ping has what is left of the health deadline. A
+`--health.timeout-ms` above the connect timeout therefore does not make `/health` wait
+longer for a connection, but it does give a slow ping more time.
 
 Use `/livez` for a liveness probe and `/health` for a readiness probe. A liveness probe on
 `/health` restarts the exporter during every database outage, and a restart cannot repair
