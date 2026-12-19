@@ -33,8 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Container" and the Dev Container CLI no longer get it. The Dev Container Features are
   gone (zsh and neovim are installed by `postcreate.sh` and `mise.toml`),
   `compose.podman.yaml` and `devcontainer.portable.json` are removed, and the dotfiles
-  variable is
-  `PG_EXPORTER_DOTFILES` instead of `DEVPOD_DOTFILES` (default
+  variable is `PG_EXPORTER_DOTFILES` instead of `DEVPOD_DOTFILES` (default
   `https://github.com/sshpod/dotfiles.git`, `none` to skip). A DevPod workspace is not
   migrated: delete it with `devpod delete pg-exporter` and run `scripts/dev-up`.
 
@@ -60,8 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A PostgreSQL that stops answering without closing its connections can keep the three
   connections of the shared pool taken until it answers again or the connections are
   closed; `/health` then answers `503`, and `/metrics` reports `pg_up 0` or answers
-  `503`. The cause is in
-  SQLx, which pings a connection without a time limit when it goes back to the pool
+  `503`. The cause is in SQLx, which pings a connection without a time limit when it
+  goes back to the pool
   ([launchbadge/sqlx#4349](https://github.com/launchbadge/sqlx/issues/4349)). The
   exporter waits for the fix there and adds no workaround; see "Known limitation" in the
   README. [#61](https://github.com/nbari/pg_exporter/issues/61)
