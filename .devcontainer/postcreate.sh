@@ -107,9 +107,9 @@ mise run setup-tig || echo "setup-tig failed (optional, continuing)." >&2
 cargo fetch || true
 
 # 7. Dotfiles (chezmoi). The repository is PG_EXPORTER_DOTFILES, which
-#    devcontainer.json reads from the environment `scripts/dev-up` runs in; it
-#    defaults to the maintainer's container dotfiles. Brings in shell config, the
-#    slick prompt wiring, zinit, mise activation, nvim config, etc.
+#    devcontainer.json reads from the environment `scripts/dev-up` runs in; unset or
+#    empty, it is sshpod's container dotfiles, and `none` skips the step. Brings in
+#    shell config, the slick prompt wiring, zinit, mise activation, nvim config, etc.
 #
 #    This whole step is best-effort: it must NEVER abort postCreate (which would
 #    leave a half-provisioned workspace). We run it in a subshell with `set +e` and
@@ -117,8 +117,8 @@ cargo fetch || true
 apply_dotfiles() {
     set +e
     dotfiles_repo="${PG_EXPORTER_DOTFILES:-https://github.com/sshpod/dotfiles.git}"
-    [ "$dotfiles_repo" != "" ] || {
-        echo "No dotfiles repo configured; skipping."
+    [ "$dotfiles_repo" != "none" ] || {
+        echo "PG_EXPORTER_DOTFILES is 'none'; no dotfiles are applied."
         return 0
     }
 

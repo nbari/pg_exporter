@@ -5,8 +5,9 @@ set -eu
 #
 # The dev container (`app`) AND its PostgreSQL service are defined in
 # .devcontainer/compose.yaml and brought up together by sshpod (https://www.sshpod.com).
-# The host only needs rootless Podman, a Compose backend for `podman compose`, and
-# sshpod: no Rust toolchain, no database, no packages to install. That is what this
+# The host only needs rootless Podman, a Compose backend for `podman compose` (a static
+# `docker-compose` binary will do) and sshpod: no Rust toolchain, no database, no
+# packages to install. That is what this
 # is for: hosts such as Fedora Atomic. On a machine where you can install the tools,
 # work in the checkout directly (`just test`, see CONTRIBUTING.md).
 #
@@ -21,7 +22,8 @@ set -eu
 #                                 on first use). Name an SSH provider you added with
 #                                 `sshpod provider add` to run the workspace on a VM.
 #   PG_EXPORTER_SSHPOD_WORKSPACE  workspace name (default: pg-exporter).
-#   PG_EXPORTER_DOTFILES          chezmoi dotfiles repository applied on creation.
+#   PG_EXPORTER_DOTFILES          chezmoi dotfiles repository applied on creation
+#                                 (`none`: apply no dotfiles).
 #   GIT_USER_NAME, GIT_USER_EMAIL, GIT_SIGNING_KEY
 #                                 git identity and SSH signing key to configure.
 
@@ -79,6 +81,8 @@ if [ -S "$agent_sock" ]; then
     agent_flag="--forward-agent"
 else
     echo "Note: no SSH agent socket found; git signing and git over SSH will not work inside." >&2
+    echo "      A workspace created now has no agent mount: run 'scripts/dev-up --recreate'" >&2
+    echo "      once an agent is running to get one." >&2
 fi
 
 cd -- "$project_dir"
@@ -93,19 +97,36 @@ echo "==> Starting the pg_exporter workspace (app + postgres) with sshpod..."
 # shellcheck disable=SC2086 # agent_flag is one word or nothing
 sshpod up "$workspace_name" --provider "$provider_name" $agent_flag "$@"
 
-# Git identity and signing key, when given. `--env NAME` passes the variable from
-# this environment, so the values are not on a command line.
+# Git identity and signing key, when given. `--env NAME` passes the variable from this
+# environment instead of writing its value on this command line. On an SSH provider
+# sshpod still puts the values in the arguments of the remote command, where other
+# users of that machine can read them: all three are public, and nothing else is sent.
 #
 # GIT_SIGNING_KEY is a PUBLIC key, written out ("ssh-ed25519 AAAA..."), or the path of
-# a public key file. A path as `user.signingkey` often has it names the private key:
+# a public key file. The path git has as `user.signingkey` often names the private key:
 # that file is never read here, its `.pub` neighbour is. The private key stays on this
 # host and signs through the forwarded agent.
+
+# One line of the form "type base64 [comment]": what a public key file holds, and
+# nothing a private key can be. A `case` pattern matches across lines, so a value that
+# starts like a public key and goes on with something else is refused here first.
+is_public_key() {
+    case "$1" in
+    *"
+"* | *PRIVATE*) return 1 ;;
+    esac
+    printf '%s\n' "$1" |
+        LC_ALL=C grep -Eq '^(ssh|ecdsa|sk)-[a-z0-9@.-]+ [A-Za-z0-9+/]+=*( [^[:cntrl:]]*)?$'
+}
+
 signing_key="${GIT_SIGNING_KEY:-}"
 if [ "$signing_key" != "" ]; then
-    case "$signing_key" in
-    ssh-* | ecdsa-* | sk-*) ;;
-    *)
+    if ! is_public_key "$signing_key"; then
+        # Not a key, so a path: git writes it as `~/.ssh/id_ed25519` as often as not.
         public_key_file="$signing_key"
+        case "$public_key_file" in
+        \~/*) public_key_file="${HOME}/${public_key_file#??}" ;;
+        esac
         case "$public_key_file" in
         *.pub) ;;
         *) public_key_file="${public_key_file}.pub" ;;
@@ -114,18 +135,14 @@ if [ "$signing_key" != "" ]; then
         if [ -f "$public_key_file" ]; then
             IFS= read -r signing_key <"$public_key_file" || true
         fi
-        ;;
-    esac
-    case "$signing_key" in
-    ssh-* | ecdsa-* | sk-*)
+    fi
+    if is_public_key "$signing_key"; then
         GIT_SIGNING_KEY="$signing_key"
         export GIT_SIGNING_KEY
-        ;;
-    *)
+    else
         echo "Note: GIT_SIGNING_KEY is not a public key or the path of one; signing is not configured." >&2
         unset GIT_SIGNING_KEY
-        ;;
-    esac
+    fi
 fi
 set --
 if [ "${GIT_USER_NAME:-}" != "" ]; then set -- "$@" --env GIT_USER_NAME; fi

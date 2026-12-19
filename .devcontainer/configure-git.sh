@@ -18,7 +18,10 @@ fi
 # sshpod forwards the client's SSH agent through a socket of its own and names it
 # in SSH_AUTH_SOCK for the session. Dotfiles often point IdentityAgent at a socket
 # that exists on the workstation only, so tell git's ssh to use the session's agent.
-git config --global --replace-all core.sshCommand "ssh -o IdentityAgent=SSH_AUTH_SOCK"
+# Dotfiles that set core.sshCommand themselves keep theirs.
+if ! git config --global --get core.sshCommand >/dev/null 2>&1; then
+    git config --global core.sshCommand "ssh -o IdentityAgent=SSH_AUTH_SOCK"
+fi
 
 signing_key="${GIT_SIGNING_KEY:-}"
 if [ "$signing_key" = "" ]; then

@@ -26,11 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Dev Container runs with sshpod instead of DevPod.** `scripts/dev-up` and
   `scripts/dev-ssh` now drive [sshpod](https://www.sshpod.com), and the host needs
   rootless Podman, a Compose backend and sshpod. The workspace is for hosts where
-  packages cannot be installed, such as Fedora Atomic; working directly in the checkout
-  is unchanged. The Dev Container Features are gone (zsh and neovim are installed by
-  `postcreate.sh` and `mise.toml`), `compose.podman.yaml` and
-  `devcontainer.portable.json` are removed, and the dotfiles variable is
-  `PG_EXPORTER_DOTFILES` instead of `DEVPOD_DOTFILES`. A DevPod workspace is not
+  packages cannot be installed, such as Fedora Atomic. Working directly in the checkout
+  is unchanged, except that `mise install` there now installs neovim as well. The
+  configuration is for sshpod only: sshpod mounts the checkout, so VS Code's "Reopen in
+  Container" and the Dev Container CLI no longer get it. The Dev Container Features are
+  gone (zsh and neovim are installed by `postcreate.sh` and `mise.toml`),
+  `compose.podman.yaml` and `devcontainer.portable.json` are removed, and the dotfiles
+  variable is
+  `PG_EXPORTER_DOTFILES` instead of `DEVPOD_DOTFILES` (default
+  `https://github.com/sshpod/dotfiles.git`, `none` to skip). A DevPod workspace is not
   migrated: delete it with `devpod delete pg-exporter` and run `scripts/dev-up`.
 
 ### Fixed

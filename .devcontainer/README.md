@@ -61,9 +61,12 @@ updates and selects the latest stable toolchain whenever the workspace is create
 recreated, instead of relying on the image-bundled default. The remaining developer
 tools are declared in [`../mise.toml`](../mise.toml) (just, neovim, cargo-edit, the
 [slick](https://github.com/nbari/slick) prompt, tree-sitter, and the postgres client
-task). `postcreate.sh` applies dotfiles with [chezmoi](https://chezmoi.io) (repository
-from `PG_EXPORTER_DOTFILES`, default `https://github.com/nbari/dotfiles-devpod.git`) so
-the shell, prompt, and nvim config match your host. `zsh` is the default shell.
+task). `postcreate.sh` applies dotfiles with [chezmoi](https://chezmoi.io) so the
+shell, prompt, and nvim config are set up. The repository is `PG_EXPORTER_DOTFILES`,
+by default `https://github.com/sshpod/dotfiles.git`; name your own, or set it to `none`
+to apply no dotfiles. They are applied while the workspace is created, when the
+forwarded SSH agent is already available, so name a repository you trust. `zsh` is the
+default shell.
 
 No Dev Container Features are used. sshpod builds Features for a Compose workspace
 only from a committed, digest-pinned lockfile and with the Dev Container CLI
@@ -71,23 +74,35 @@ installed on the host, and this setup is meant for hosts that have nothing but
 Podman. What the Features installed before now comes from `postcreate.sh` (zsh, the
 system packages) and `mise.toml` (neovim).
 
-Three things that an image-based sshpod workspace does by itself are stated in
-`compose.yaml` here, because sshpod leaves Compose services as the file defines them:
+sshpod leaves Compose services as `compose.yaml` defines them, so two settings that
+matter on a host like Fedora Atomic are stated there:
 
 - **User mapping**: `userns_mode: "keep-id:uid=1000,gid=1000"` maps the account that
   runs rootless Podman to `vscode` in the container, so the checkout is writable
-  inside and the files created there are yours outside. It needs rootless Podman.
-- **SELinux**: `security_opt: label=disable` on each service. sshpod's `--allow`
+  inside and the files created there are yours outside. It needs rootless Podman. An
+  image-based sshpod workspace gets this mapping from sshpod; a Compose one does not.
+- **SELinux**: `security_opt: label=disable` on each service. This is this file's own
+  choice, not something sshpod adds: it turns SELinux separation off for these
+  containers, so that the repository files they bind (the init script, the Prometheus
+  and Grafana provisioning) are readable without relabeling them. sshpod's `--allow`
   approvals do not apply to Compose service settings; review `compose.yaml` instead.
-- **The checkout mount** is the exception: sshpod adds it to `app` at
-  `/workspaces/pg_exporter`, and picks the compose project and container names.
-  Do not add a workspace volume or a `container_name` to `compose.yaml`.
+
+The checkout mount is not in `compose.yaml`: sshpod adds it to `app` at
+`/workspaces/pg_exporter` (relabeled for sharing on an SELinux host), and picks the
+compose project and container names. Do not add a workspace volume or a
+`container_name`. For the same reason this configuration is for sshpod: VS Code's
+"Reopen in Container" and the Dev Container CLI start `app` without the checkout.
 
 ## Requirements on the host
 
 - Rootless [Podman](https://podman.io).
-- A Compose backend that `podman compose` can run. sshpod is tested with Docker
-  Compose v2; `podman compose version` shows which one Podman found.
+- A Compose backend for `podman compose` that accepts a second Compose file on stdin
+  and supports `config --format json`. Docker Compose v2 does (sshpod is tested with
+  2.26); `podman compose version` shows which backend Podman found. Fedora Atomic
+  ships none. No package is needed for it: download the static `docker-compose` binary
+  from the [Docker Compose releases](https://github.com/docker/compose/releases) into
+  a directory on your `PATH` such as `~/.local/bin`, or name its path in
+  `PODMAN_COMPOSE_PROVIDER`.
 - [sshpod](https://github.com/sshpod/sshpod/releases) 0.9.0 or later. The release
   page has a static binary, and `.rpm`/`.deb` packages; with
   [mise](https://mise.jdx.dev): `mise use -g github:sshpod/sshpod`.
@@ -142,7 +157,9 @@ container is created (`postCreateCommand`) or started (`postStartCommand`).
 sshpod relays the SSH agent of the host into the workspace when asked
 (`--forward-agent`): it can list keys and sign, and the keys stay on the host. The
 helper scripts pass the flag when `SSH_AUTH_SOCK` names a socket, and fall back to
-the 1Password agent socket (`~/.1password/agent.sock`) when it does not.
+the 1Password agent socket (`~/.1password/agent.sock`) when it does not. A Compose
+workspace gets its agent mount when its containers are created: if the first
+`scripts/dev-up` found no agent, run `scripts/dev-up --recreate` once one is running.
 
 `scripts/dev-ssh` also passes `--git-identity`, which supplies a missing `user.name`
 and `user.email` from the host's global git configuration for that session. To write
@@ -158,10 +175,14 @@ scripts/dev-up
 
 `configure-git.sh` then sets `user.name`, `user.email`, `gpg.format ssh`,
 `gpg.ssh.program` (OpenSSH's `ssh-keygen`), `user.signingkey` and `commit.gpgsign`.
+On every start it also sets `core.sshCommand`, unless your dotfiles set it, so that git
+over SSH uses the forwarded agent.
 This repository expects signed commits, so set these, or commit from the host.
 
-`GIT_SIGNING_KEY` is only ever a public key. Given a path, `scripts/dev-up` reads the
-`.pub` file next to it, never the private key, which does not leave the host. The
+`GIT_SIGNING_KEY` is only ever a public key: one line of the form
+`ssh-ed25519 AAAA... comment`, and anything else is refused before it is sent to the
+workspace. Given a path (`~/` is expanded), `scripts/dev-up` reads the `.pub` file next
+to it, never the private key, which does not leave the host. The
 signature is made by the host's agent, so the key has to be loaded there (`ssh-add -l`
 lists it); a key that git on the host reads from a file is not enough, and a commit in
 the workspace then fails with `Couldn't find key in agent`.
