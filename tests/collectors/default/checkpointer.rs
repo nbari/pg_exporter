@@ -385,6 +385,14 @@ async fn test_checkpointer_collector_times_are_in_seconds() -> Result<()> {
         .execute(&pool)
         .await?;
     sqlx::query("CHECKPOINT").execute(&pool).await?;
+    // The checkpointer can publish its times just after `CHECKPOINT` returned.
+    for _ in 0..50 {
+        let (write, sync): (f64, f64) = sqlx::query_as(times).fetch_one(&pool).await?;
+        if write + sync > 0.0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 
     let registry = Registry::new();
     let collector = CheckpointerCollector::new();

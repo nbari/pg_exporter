@@ -11,6 +11,9 @@ use tracing_futures::Instrument as _;
 /// - `pg_vacuum_database_freeze_age_xids`{`datname`}
 /// - `pg_vacuum_freeze_max_age_xids`
 /// - `pg_vacuum_database_freeze_age_pct_of_max`{`datname`}
+/// - `pg_vacuum_database_multixact_age`{`datname`}
+/// - `pg_vacuum_multixact_freeze_max_age`
+/// - `pg_vacuum_database_multixact_age_pct_of_max`{`datname`}
 /// - `pg_vacuum_autovacuum_workers`{`datname`}
 #[derive(Clone)]
 pub struct VacuumStatsCollector {
@@ -20,8 +23,25 @@ pub struct VacuumStatsCollector {
     freeze_max_age_xids: IntGauge, // pg_vacuum_freeze_max_age_xids
     // Per-database % of max (rounded integer 0..100+, capped to 100 for display)
     db_freeze_age_pct_of_max: IntGaugeVec, // pg_vacuum_database_freeze_age_pct_of_max{datname}
+    // The same three for multixact IDs, which wrap around independently of xids
+    db_multixact_age: IntGaugeVec, // pg_vacuum_database_multixact_age{datname}
+    multixact_freeze_max_age: IntGauge, // pg_vacuum_multixact_freeze_max_age
+    db_multixact_age_pct_of_max: IntGaugeVec, // pg_vacuum_database_multixact_age_pct_of_max{datname}
     // Per-database autovacuum workers currently running
     autovac_workers: IntGaugeVec, // pg_vacuum_autovacuum_workers{datname}
+}
+
+/// `age` as a rounded integer percentage of `max`, capped to 0..=100 to keep dashboards sane.
+fn percent_of_max(age: i64, max: i64) -> i64 {
+    if max <= 0 {
+        return 0;
+    }
+    let denominator = i128::from(max);
+    let rounded = i128::from(age)
+        .saturating_mul(100)
+        .saturating_add(denominator / 2)
+        / denominator;
+    i64::try_from(rounded.clamp(0, 100)).unwrap_or(0)
 }
 
 impl Default for VacuumStatsCollector {
@@ -63,6 +83,30 @@ impl VacuumStatsCollector {
         )
         .expect("create pg_vacuum_database_freeze_age_pct_of_max");
 
+        let db_multixact_age = IntGaugeVec::new(
+            Opts::new(
+                "pg_vacuum_database_multixact_age",
+                "Age in multixact IDs since database freeze (mxid_age(datminmxid)).",
+            ),
+            &["datname"],
+        )
+        .expect("create pg_vacuum_database_multixact_age");
+
+        let multixact_freeze_max_age = IntGauge::with_opts(Opts::new(
+            "pg_vacuum_multixact_freeze_max_age",
+            "Configured autovacuum_multixact_freeze_max_age (multixact IDs).",
+        ))
+        .expect("create pg_vacuum_multixact_freeze_max_age");
+
+        let db_multixact_age_pct_of_max = IntGaugeVec::new(
+            Opts::new(
+                "pg_vacuum_database_multixact_age_pct_of_max",
+                "Multixact age as percent of autovacuum_multixact_freeze_max_age (0..100).",
+            ),
+            &["datname"],
+        )
+        .expect("create pg_vacuum_database_multixact_age_pct_of_max");
+
         let autovac_workers = IntGaugeVec::new(
             Opts::new(
                 "pg_vacuum_autovacuum_workers",
@@ -76,6 +120,9 @@ impl VacuumStatsCollector {
             db_freeze_age_xids,
             freeze_max_age_xids,
             db_freeze_age_pct_of_max,
+            db_multixact_age,
+            multixact_freeze_max_age,
+            db_multixact_age_pct_of_max,
             autovac_workers,
         }
     }
@@ -96,6 +143,9 @@ impl Collector for VacuumStatsCollector {
         registry.register(Box::new(self.db_freeze_age_xids.clone()))?;
         registry.register(Box::new(self.freeze_max_age_xids.clone()))?;
         registry.register(Box::new(self.db_freeze_age_pct_of_max.clone()))?;
+        registry.register(Box::new(self.db_multixact_age.clone()))?;
+        registry.register(Box::new(self.multixact_freeze_max_age.clone()))?;
+        registry.register(Box::new(self.db_multixact_age_pct_of_max.clone()))?;
         registry.register(Box::new(self.autovac_workers.clone()))?;
         Ok(())
     }
@@ -110,39 +160,44 @@ impl Collector for VacuumStatsCollector {
         Box::pin(async move {
             let excluded: Vec<String> = get_excluded_databases().to_vec();
 
-            // Query 1: global autovacuum_freeze_max_age (xids)
+            // Query 1: global autovacuum_freeze_max_age and its multixact counterpart
             let q_freeze_max = info_span!(
                 "db.query",
                 otel.kind = "client",
                 db.system = "postgresql",
                 db.operation = "SELECT",
-                db.statement = "SELECT current_setting('autovacuum_freeze_max_age')",
+                db.statement = "SELECT current_setting('autovacuum_freeze_max_age'), current_setting('autovacuum_multixact_freeze_max_age')",
             );
-            let freeze_max_age_xids: i64 = sqlx::query_scalar(
-                r"SELECT current_setting('autovacuum_freeze_max_age')::bigint",
+            let (freeze_max_age_xids, multixact_freeze_max_age): (i64, i64) = sqlx::query_as(
+                r"SELECT current_setting('autovacuum_freeze_max_age')::bigint,
+                         current_setting('autovacuum_multixact_freeze_max_age')::bigint",
             )
             .fetch_one(pool)
             .instrument(q_freeze_max)
             .await?;
 
-            // Query 2: per-database freeze age (xids) from pg_database
+            // Query 2: per-database freeze ages from pg_database. A template counts,
+            // and so does a database that does not accept connections: the oldest one in the
+            // cluster is what brings it to a wraparound stop. PostgreSQL itself leaves out
+            // what an interrupted DROP DATABASE left behind (`datconnlimit = -2`): it cannot
+            // be vacuumed, so its age would only grow, and it threatens nothing.
             let q_db_freeze_age = info_span!(
                 "db.query",
                 otel.kind = "client",
                 db.system = "postgresql",
                 db.operation = "SELECT",
-                db.statement = "SELECT datname, age(datfrozenxid) FROM pg_database",
+                db.statement = "SELECT datname, age(datfrozenxid), mxid_age(datminmxid) FROM pg_database",
                 db.sql.table = "pg_database"
             );
             let rows = sqlx::query(
                 r"
                 SELECT
                     datname,
-                    age(datfrozenxid)::bigint AS freeze_age
+                    age(datfrozenxid)::bigint AS freeze_age,
+                    mxid_age(datminmxid)::bigint AS multixact_age
                 FROM pg_database
-                WHERE datallowconn
-                  AND NOT datistemplate
-                  AND NOT (datname = ANY($1))
+                WHERE NOT (datname = ANY($1))
+                  AND datconnlimit <> -2
                 ORDER BY datname
                 ",
             )
@@ -153,37 +208,26 @@ impl Collector for VacuumStatsCollector {
 
             let mut seen_dbs: HashSet<String> = HashSet::new();
             let mut freeze_age_values: HashMap<String, i64> = HashMap::new();
-            let mut freeze_pct_values: HashMap<String, i64> = HashMap::new();
+            let mut multixact_age_values: HashMap<String, i64> = HashMap::new();
 
             for row in &rows {
                 let datname: String = row
                     .try_get::<Option<String>, _>("datname")?
                     .unwrap_or_else(|| "[unknown]".to_string());
-                let age_xids: i64 = row.try_get::<i64, _>("freeze_age").unwrap_or(0);
+                let age_xids: i64 = row.try_get("freeze_age")?;
+                let multixact_age: i64 = row.try_get("multixact_age")?;
 
                 seen_dbs.insert(datname.clone());
                 freeze_age_values.insert(datname.clone(), age_xids);
 
-                // integer percent; cap to 100 (can exceed in theory; cap keeps dashboards sane)
-                let pct = if freeze_max_age_xids > 0 {
-                    let numerator = i128::from(age_xids).saturating_mul(100);
-                    let denominator = i128::from(freeze_max_age_xids);
-                    if denominator > 0 {
-                        let rounded = numerator.saturating_add(denominator / 2) / denominator;
-                        i64::try_from(rounded.clamp(0, 100)).unwrap_or(0)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-                freeze_pct_values.insert(datname.clone(), pct);
+                multixact_age_values.insert(datname.clone(), multixact_age);
 
                 debug!(
                     datname = %datname,
                     age_xids,
                     freeze_max_age_xids,
-                    pct_of_max = pct,
+                    multixact_age,
+                    multixact_freeze_max_age,
                     "updated freeze age metrics"
                 );
             }
@@ -233,19 +277,28 @@ impl Collector for VacuumStatsCollector {
             // Replace the full point-in-time snapshot only after all queries succeeded.
             self.db_freeze_age_xids.reset();
             self.db_freeze_age_pct_of_max.reset();
+            self.db_multixact_age.reset();
+            self.db_multixact_age_pct_of_max.reset();
             self.autovac_workers.reset();
             self.freeze_max_age_xids.set(freeze_max_age_xids);
+            self.multixact_freeze_max_age.set(multixact_freeze_max_age);
 
             for (datname, age_xids) in freeze_age_values {
                 self.db_freeze_age_xids
                     .with_label_values(&[&datname])
                     .set(age_xids);
-            }
-
-            for (datname, pct) in freeze_pct_values {
                 self.db_freeze_age_pct_of_max
                     .with_label_values(&[&datname])
-                    .set(pct);
+                    .set(percent_of_max(age_xids, freeze_max_age_xids));
+            }
+
+            for (datname, multixact_age) in multixact_age_values {
+                self.db_multixact_age
+                    .with_label_values(&[&datname])
+                    .set(multixact_age);
+                self.db_multixact_age_pct_of_max
+                    .with_label_values(&[&datname])
+                    .set(percent_of_max(multixact_age, multixact_freeze_max_age));
             }
 
             for (datname, workers) in worker_map {
@@ -262,6 +315,23 @@ impl Collector for VacuumStatsCollector {
     fn reset_metrics(&self) {
         self.db_freeze_age_xids.reset();
         self.db_freeze_age_pct_of_max.reset();
+        self.db_multixact_age.reset();
+        self.db_multixact_age_pct_of_max.reset();
         self.autovac_workers.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_of_max;
+
+    #[test]
+    fn percent_of_max_rounds_and_stays_within_bounds() {
+        assert_eq!(percent_of_max(0, 200_000_000), 0);
+        assert_eq!(percent_of_max(100_000_000, 200_000_000), 50);
+        assert_eq!(percent_of_max(1_000_000, 200_000_000), 1);
+        assert_eq!(percent_of_max(300_000_000, 200_000_000), 100);
+        assert_eq!(percent_of_max(i64::MAX, 1), 100);
+        assert_eq!(percent_of_max(5, 0), 0);
     }
 }

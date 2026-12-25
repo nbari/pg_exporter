@@ -32,6 +32,9 @@ async fn test_vacuum_stats_collector_has_all_metrics_after_collection() -> Resul
         "pg_vacuum_database_freeze_age_xids",
         "pg_vacuum_freeze_max_age_xids",
         "pg_vacuum_database_freeze_age_pct_of_max",
+        "pg_vacuum_database_multixact_age",
+        "pg_vacuum_multixact_freeze_max_age",
+        "pg_vacuum_database_multixact_age_pct_of_max",
         "pg_vacuum_autovacuum_workers",
     ];
 
@@ -265,6 +268,59 @@ async fn test_vacuum_stats_collector_collects_from_test_database() -> Result<()>
     );
 
     pool.close().await;
+    Ok(())
+}
+
+/// Any database can bring the cluster to a wraparound stop, so none may be missing: also
+/// not a template, or one that does not accept connections. The test has its own database
+/// because another test excludes `template0` and `template1` for the whole process.
+#[tokio::test]
+async fn test_vacuum_stats_collector_covers_template_databases() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    let database = format!("pgx_freeze_template_{}", std::process::id());
+    let collector = VacuumStatsCollector::new();
+    let registry = Registry::new();
+    collector.register_metrics(&registry)?;
+
+    let collected = async {
+        for statement in [
+            format!("CREATE DATABASE {database} TEMPLATE template0"),
+            format!("ALTER DATABASE {database} IS_TEMPLATE true ALLOW_CONNECTIONS false"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                .execute(&pool)
+                .await?;
+        }
+        collector.collect(&pool).await
+    }
+    .await;
+    // A template cannot be dropped, and nothing may be left behind on a failure either.
+    for statement in [
+        format!("ALTER DATABASE {database} IS_TEMPLATE false"),
+        format!("DROP DATABASE IF EXISTS {database}"),
+    ] {
+        let _ = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&pool)
+            .await;
+    }
+    pool.close().await;
+    collected?;
+
+    let families = registry.gather();
+    for metric_name in [
+        "pg_vacuum_database_freeze_age_xids",
+        "pg_vacuum_database_freeze_age_pct_of_max",
+        "pg_vacuum_database_multixact_age",
+        "pg_vacuum_database_multixact_age_pct_of_max",
+    ] {
+        let found = families
+            .iter()
+            .filter(|family| family.name() == metric_name)
+            .flat_map(prometheus::proto::MetricFamily::get_metric)
+            .flat_map(prometheus::proto::Metric::get_label)
+            .any(|label| label.name() == "datname" && label.value() == database);
+        assert!(found, "{metric_name} has no series for {database}");
+    }
     Ok(())
 }
 
