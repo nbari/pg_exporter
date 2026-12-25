@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Replication: `pg_replication_slots_wal_status` reports the `wal_status` of every
+  replication slot as a label, so an alert can catch a slot in `unreserved` before its
+  WAL is removed, or in `lost` afterwards.
+
+### Fixed
+
+- Replication: `pg_replication_slots_pg_wal_lsn_diff` reported 0, the value of a slot that
+  is fully caught up, for a slot invalidated by `max_slot_wal_keep_size`. Such a slot has
+  no lag series now. Alert on `pg_replication_slots_wal_status{wal_status="lost"}` instead.
+
 ## [0.25.1] - 2026-12-19
 
 ### Changed

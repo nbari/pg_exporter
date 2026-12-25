@@ -6,16 +6,21 @@ use sqlx::{PgPool, Row};
 use tracing::{debug, info_span, instrument};
 use tracing_futures::Instrument as _;
 
+/// `wal_status` of a slot `PostgreSQL` has invalidated.
+const WAL_STATUS_LOST: &str = "lost";
+
 /// Tracks `pg_replication_slots` metrics
 /// Compatible with `postgres_exporter`'s `pg_replication_slots` namespace
 ///
-/// Metrics (with labels: `slot_name`, `slot_type`, database, active):
+/// Metrics (with labels: `slot_name`, `slot_type`, `database`):
 /// - `pg_replication_slots_pg_wal_lsn_diff`
 /// - `pg_replication_slots_active` (1 if active, 0 if not)
+/// - `pg_replication_slots_wal_status` (1 for the current `wal_status`, an extra label)
 #[derive(Clone)]
 pub struct ReplicationSlotsCollector {
     wal_lsn_diff: GaugeVec,
     active: GaugeVec,
+    wal_status: GaugeVec,
 }
 
 impl Default for ReplicationSlotsCollector {
@@ -53,9 +58,19 @@ impl ReplicationSlotsCollector {
         )
         .expect("Failed to create pg_replication_slots_active");
 
+        let wal_status = GaugeVec::new(
+            Opts::new(
+                "pg_replication_slots_wal_status",
+                "Availability of the WAL claimed by the replication slot (1 for the current wal_status)",
+            ),
+            &["slot_name", "slot_type", "database", "wal_status"],
+        )
+        .expect("Failed to create pg_replication_slots_wal_status");
+
         Self {
             wal_lsn_diff,
             active,
+            wal_status,
         }
     }
 }
@@ -74,6 +89,7 @@ impl Collector for ReplicationSlotsCollector {
     fn register_metrics(&self, registry: &Registry) -> Result<()> {
         registry.register(Box::new(self.wal_lsn_diff.clone()))?;
         registry.register(Box::new(self.active.clone()))?;
+        registry.register(Box::new(self.wal_status.clone()))?;
         Ok(())
     }
 
@@ -94,7 +110,7 @@ impl Collector for ReplicationSlotsCollector {
                 db.sql.table = "pg_replication_slots"
             );
 
-            // Compatible with postgres_exporter for PG >= 10
+            // Compatible with postgres_exporter, plus `wal_status`
             let rows = sqlx::query(
                 r"
                 SELECT
@@ -102,6 +118,7 @@ impl Collector for ReplicationSlotsCollector {
                     slot_type,
                     COALESCE(database, '') AS database,
                     active,
+                    wal_status,
                     (CASE pg_is_in_recovery() 
                         WHEN 't' THEN pg_wal_lsn_diff(pg_last_wal_receive_lsn(), restart_lsn) 
                         ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) 
@@ -116,23 +133,40 @@ impl Collector for ReplicationSlotsCollector {
             // Reset all metrics
             self.wal_lsn_diff.reset();
             self.active.reset();
+            self.wal_status.reset();
 
             for row in &rows {
                 let slot_name: String = row.try_get("slot_name").unwrap_or_default();
                 let slot_type: String = row.try_get("slot_type").unwrap_or_default();
                 let database: String = row.try_get("database").unwrap_or_default();
                 let is_active: bool = row.try_get("active").unwrap_or(false);
-                // `restart_lsn` is NULL until a slot reserves WAL; that is the only case
-                // reported as 0. A decode failure must not be: `pg_wal_lsn_diff` returns
-                // `numeric`, and reading it as `f64` without the cast above failed on
-                // every row and silently published 0 for every slot.
-                let lsn_diff: f64 = row
-                    .try_get::<Option<f64>, _>("pg_wal_lsn_diff")?
-                    .unwrap_or(0.0);
+                // NULL until the slot reserves WAL.
+                let wal_status: Option<String> = row.try_get("wal_status")?;
+                // A decode failure must not be reported as 0: `pg_wal_lsn_diff` returns
+                // `numeric`, and reading it as `f64` without the cast in the query failed
+                // on every row and silently published 0 for every slot.
+                let lsn_diff: Option<f64> = row.try_get("pg_wal_lsn_diff")?;
 
-                self.wal_lsn_diff
-                    .with_label_values(&[&slot_name, &slot_type, &database])
-                    .set(lsn_diff);
+                // The difference is NULL until a slot reserves WAL, which is reported as 0.
+                // It is NULL as well once `max_slot_wal_keep_size` has invalidated the
+                // slot, and 0 would then read as "caught up" for a slot whose consumer can
+                // no longer resume. Such a slot has no lag series, only its `wal_status`.
+                let lsn_diff = match (lsn_diff, wal_status.as_deref()) {
+                    (None, Some(WAL_STATUS_LOST)) => None,
+                    (diff, _) => Some(diff.unwrap_or(0.0)),
+                };
+
+                if let Some(lsn_diff) = lsn_diff {
+                    self.wal_lsn_diff
+                        .with_label_values(&[&slot_name, &slot_type, &database])
+                        .set(lsn_diff);
+                }
+
+                if let Some(wal_status) = &wal_status {
+                    self.wal_status
+                        .with_label_values(&[&slot_name, &slot_type, &database, wal_status])
+                        .set(1.0);
+                }
 
                 self.active
                     .with_label_values(&[&slot_name, &slot_type, &database])
@@ -143,7 +177,8 @@ impl Collector for ReplicationSlotsCollector {
                     slot_type = %slot_type,
                     database = %database,
                     active = is_active,
-                    wal_lsn_diff = lsn_diff,
+                    wal_status = ?wal_status,
+                    wal_lsn_diff = ?lsn_diff,
                     "collected pg_replication_slots metric"
                 );
             }
@@ -158,6 +193,7 @@ impl Collector for ReplicationSlotsCollector {
     fn reset_metrics(&self) {
         self.wal_lsn_diff.reset();
         self.active.reset();
+        self.wal_status.reset();
     }
 }
 

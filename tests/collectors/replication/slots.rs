@@ -1,12 +1,19 @@
-use super::super::common;
-use anyhow::{Context, Result, ensure};
+use super::{
+    super::common,
+    replica_topology::{connect_pool_for_container, postgres_tag},
+};
+use anyhow::{Context, Result, bail, ensure};
 use pg_exporter::collectors::{Collector, replication::slots::ReplicationSlotsCollector};
 use prometheus::Registry;
 use sqlx::PgPool;
+use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner};
 
 /// WAL written past the slot before collecting, so a correct reading is unmistakably
 /// non-zero.
 const WAL_BURST_BYTES: i32 = 1_048_576;
+
+/// Segment switches and checkpoints to allow before giving up on the invalidation.
+const INVALIDATION_ATTEMPTS: u32 = 20;
 
 /// `SQLSTATE`s for a server that cannot hold another slot: `wal_level = minimal`
 /// (`55000`) or every `max_replication_slots` entry in use (`53400`).
@@ -31,6 +38,50 @@ fn exported_slot_lag(registry: &Registry, slot: &str) -> Option<f64> {
                 .any(|label| label.name() == "slot_name" && label.value() == slot)
         })
         .map(|metric| metric.get_gauge().value())
+}
+
+/// The `wal_status` labels exported with value 1 for `slot`.
+fn exported_wal_statuses(registry: &Registry, slot: &str) -> Vec<String> {
+    registry
+        .gather()
+        .iter()
+        .filter(|family| family.name() == "pg_replication_slots_wal_status")
+        .flat_map(prometheus::proto::MetricFamily::get_metric)
+        .filter(|metric| {
+            common::metric_value_to_i64(metric.get_gauge().value()) == 1
+                && metric
+                    .get_label()
+                    .iter()
+                    .any(|label| label.name() == "slot_name" && label.value() == slot)
+        })
+        .flat_map(prometheus::proto::Metric::get_label)
+        .filter(|label| label.name() == "wal_status")
+        .map(|label| label.value().to_string())
+        .collect()
+}
+
+/// Writes WAL and checkpoints until `PostgreSQL` invalidates `slot`.
+async fn wait_until_slot_is_lost(pool: &PgPool, slot: &str) -> Result<()> {
+    for _ in 0..INVALIDATION_ATTEMPTS {
+        for statement in [
+            "SELECT pg_logical_emit_message(true, 'pg_exporter_test', 'x')",
+            "SELECT pg_switch_wal()",
+            "CHECKPOINT",
+        ] {
+            sqlx::query(statement).execute(pool).await?;
+        }
+
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT wal_status FROM pg_replication_slots WHERE slot_name = $1")
+                .bind(slot)
+                .fetch_one(pool)
+                .await?;
+        if status.as_deref() == Some("lost") {
+            return Ok(());
+        }
+    }
+
+    bail!("PostgreSQL did not invalidate slot {slot} after {INVALIDATION_ATTEMPTS} checkpoints")
 }
 
 async fn assert_slot_lag_is_exported(pool: &PgPool, slot: &str) -> Result<()> {
@@ -197,6 +248,53 @@ async fn test_replication_slots_lag_reports_retained_wal() -> Result<()> {
         .context("failed to drop the test replication slot")?;
     pool.close().await;
     outcome
+}
+
+/// A slot invalidated by `max_slot_wal_keep_size` has a NULL `restart_lsn`, like one that
+/// never reserved WAL. Reported as 0 it looked fully caught up. The limit applies to every
+/// slot of the server, so this runs on its own container.
+#[tokio::test]
+async fn test_replication_slots_lost_slot_is_not_reported_as_caught_up() -> Result<()> {
+    if !common::ensure_container_runtime_for_test("the lost replication slot test")? {
+        return Ok(());
+    }
+
+    let container = GenericImage::new("postgres", &postgres_tag())
+        .with_exposed_port(5432.tcp())
+        .with_env_var("POSTGRES_PASSWORD", "postgres")
+        .with_cmd(["postgres", "-c", "max_slot_wal_keep_size=1MB"])
+        .start()
+        .await
+        .context("failed to start the PostgreSQL container")?;
+    let pool = connect_pool_for_container(&container).await?;
+
+    sqlx::query(
+        "SELECT pg_create_physical_replication_slot('kept', true),
+                pg_create_physical_replication_slot('no_wal')",
+    )
+    .execute(&pool)
+    .await?;
+
+    let registry = Registry::new();
+    let collector = ReplicationSlotsCollector::new();
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+
+    assert_eq!(exported_wal_statuses(&registry, "kept"), ["reserved"]);
+    assert!(exported_slot_lag(&registry, "kept").is_some());
+    assert_eq!(exported_wal_statuses(&registry, "no_wal"), [""; 0]);
+    assert_eq!(exported_slot_lag(&registry, "no_wal"), Some(0.0));
+
+    wait_until_slot_is_lost(&pool, "kept").await?;
+    collector.collect(&pool).await?;
+
+    // Exactly one status: the earlier one must not linger next to it.
+    assert_eq!(exported_wal_statuses(&registry, "kept"), ["lost"]);
+    assert_eq!(exported_slot_lag(&registry, "kept"), None);
+    assert_eq!(exported_slot_lag(&registry, "no_wal"), Some(0.0));
+
+    pool.close().await;
+    Ok(())
 }
 
 #[tokio::test]

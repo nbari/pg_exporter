@@ -22,7 +22,7 @@ use ulid::Ulid;
 /// tag from its version matrix so this test covers every supported `PostgreSQL` major.
 const POSTGRES_TAG: &str = "16";
 
-fn postgres_tag() -> String {
+pub(super) fn postgres_tag() -> String {
     std::env::var("PG_EXPORTER_TEST_POSTGRES_TAG").unwrap_or_else(|_| POSTGRES_TAG.to_string())
 }
 
@@ -292,7 +292,9 @@ async fn connect_pool_with_retry(host: &str, port: u16) -> Result<PgPool> {
     bail!("failed to connect to {dsn}; last_error={last_error:?}")
 }
 
-async fn connect_pool_for_container(container: &ContainerAsync<GenericImage>) -> Result<PgPool> {
+pub(super) async fn connect_pool_for_container(
+    container: &ContainerAsync<GenericImage>,
+) -> Result<PgPool> {
     let host = container.get_host().await?.to_string();
     let port = container.get_host_port_ipv4(5432.tcp()).await?;
     connect_pool_with_retry(&host, port).await
