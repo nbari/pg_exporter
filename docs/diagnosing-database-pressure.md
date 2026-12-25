@@ -113,8 +113,8 @@ exposes who is blocked, who is blocking, and for how long.
 | Metric | Meaning |
 | --- | --- |
 | `pg_blocked_sessions{datname}` | Sessions currently **waiting** on a lock held by another session. |
-| `pg_blocking_sessions{datname}` | Distinct sessions that are **blocking** at least one other session. |
-| `pg_longest_blocked_seconds{datname}` | Age of the longest-waiting blocked session (`now() - query_start`). |
+| `pg_blocking_sessions{datname}` | Distinct client sessions that are **blocking** at least one other session. Autovacuum workers and prepared transactions are not counted, so this can be 0 while sessions are blocked. |
+| `pg_longest_blocked_seconds{datname}` | How long the longest-waiting blocked session has been waiting for its lock. |
 | `pg_lock_waits{datname,mode}` | **Ungranted** locks by lock mode — shows *which* lock type is contended. |
 
 Quick triage:
@@ -149,10 +149,16 @@ The metrics tell you *that* you're blocked and *how bad*; to find *who* (PID) an
 SELECT blocked.pid  AS blocked_pid,  left(blocked.query, 50)  AS blocked_query,
        blocking.pid AS blocking_pid, left(blocking.query, 60) AS blocking_query,
        blocking.state AS blocking_state,
-       round(extract(epoch FROM now() - blocked.query_start))::int AS wait_s
+       round(extract(epoch FROM clock_timestamp() - w.waitstart))::int AS wait_s
 FROM pg_stat_activity blocked
 JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS bp(pid) ON true
 JOIN pg_stat_activity blocking ON blocking.pid = bp.pid
+LEFT JOIN LATERAL (
+    -- the session's own wait, or that of one of its parallel workers
+    SELECT min(l.waitstart) AS waitstart
+    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE NOT l.granted AND blocked.pid IN (a.pid, a.leader_pid)
+) w ON true
 WHERE cardinality(pg_blocking_pids(blocked.pid)) > 0
 ORDER BY wait_s DESC;
 ```

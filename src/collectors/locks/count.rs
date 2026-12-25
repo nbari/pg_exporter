@@ -59,7 +59,7 @@ impl LocksSubCollector {
         let longest_blocked_seconds = GaugeVec::new(
             Opts::new(
                 "pg_longest_blocked_seconds",
-                "Age in seconds of the longest-waiting currently-blocked session (now - query_start)",
+                "Seconds the longest-waiting currently-blocked session has been waiting for its lock",
             ),
             &["datname"],
         )
@@ -165,8 +165,14 @@ impl Collector for LocksSubCollector {
             info!("Collected lock metrics for {} database/mode combinations", rows.len());
 
             // --- Blocking diagnostics (who is blocked / who is blocking, and for how long) ---
-            // pg_blocking_pids() is PG9.6+. Visible to all users (only query TEXT is
-            // restricted for non-superusers, not pid/datname/state/query_start).
+            // Needs `pg_monitor`: without it `backend_type` is NULL for the sessions of other
+            // users, which are then left out.
+            //
+            // The wait is measured from `pg_locks.waitstart` (PG14+), not from the start of
+            // the statement, which may have run for hours before it met the lock. It is NULL
+            // for a moment after the wait began, which is a wait of 0. A session is also
+            // blocked when one of its parallel workers waits, and then the wait is recorded
+            // under the worker's pid.
             let block_span = info_span!(
                 "db.query",
                 otel.kind = "client",
@@ -178,10 +184,16 @@ impl Collector for LocksSubCollector {
 
             let block_rows = sqlx::query(
                 r"
-                WITH act AS (
+                WITH waits AS MATERIALIZED (
+                    SELECT COALESCE(a.leader_pid, l.pid) AS pid, MIN(l.waitstart) AS waitstart
+                    FROM pg_locks l
+                    LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+                    WHERE NOT l.granted
+                    GROUP BY COALESCE(a.leader_pid, l.pid)
+                ),
+                act AS (
                     SELECT a.pid,
                            COALESCE(a.datname, '') AS datname,
-                           a.query_start,
                            pg_blocking_pids(a.pid) AS blockers
                     FROM pg_stat_activity a
                     WHERE a.backend_type = 'client backend'
@@ -189,13 +201,14 @@ impl Collector for LocksSubCollector {
                       AND NOT (COALESCE(a.datname, '') = ANY($1))
                 ),
                 blocked AS (
-                    SELECT pid, datname,
+                    SELECT act.pid, act.datname,
                            GREATEST(
-                               EXTRACT(EPOCH FROM (clock_timestamp() - query_start)),
+                               EXTRACT(EPOCH FROM (clock_timestamp() - waits.waitstart)),
                                0
                            )::double precision AS wait_seconds
                     FROM act
-                    WHERE cardinality(blockers) > 0
+                    LEFT JOIN waits ON waits.pid = act.pid
+                    WHERE cardinality(act.blockers) > 0
                 ),
                 blocking AS (
                     SELECT DISTINCT a.pid, a.datname
@@ -233,10 +246,10 @@ impl Collector for LocksSubCollector {
             self.longest_blocked_seconds.reset();
 
             for row in &block_rows {
-                let datname: String = row.try_get("datname").unwrap_or_default();
-                let blocked: i64 = row.try_get("blocked_sessions").unwrap_or(0);
-                let blocking: i64 = row.try_get("blocking_sessions").unwrap_or(0);
-                let longest: f64 = row.try_get("longest_blocked_seconds").unwrap_or(0.0);
+                let datname: String = row.try_get("datname")?;
+                let blocked: i64 = row.try_get("blocked_sessions")?;
+                let blocking: i64 = row.try_get("blocking_sessions")?;
+                let longest: f64 = row.try_get("longest_blocked_seconds")?;
 
                 self.blocked_sessions
                     .with_label_values(&[&datname])

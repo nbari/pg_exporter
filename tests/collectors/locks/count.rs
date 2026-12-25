@@ -564,7 +564,8 @@ async fn test_blocking_metrics_non_negative() -> Result<()> {
 
 // Create a genuine lock-wait: tx1 holds ACCESS EXCLUSIVE, a second session blocks
 // trying to read the same table. The diagnostics must reflect the blocked/blocking
-// sessions, a positive wait age, and an ungranted lock wait.
+// sessions, a positive wait age, and an ungranted lock wait. The blocked statement runs
+// for two seconds before it needs the lock, which must not count as waiting.
 #[tokio::test]
 async fn test_blocking_metrics_detect_real_block() -> Result<()> {
     let pool = common::create_test_pool().await?;
@@ -580,19 +581,35 @@ async fn test_blocking_metrics_detect_real_block() -> Result<()> {
 
     // Second session blocks: SELECT needs ACCESS SHARE, conflicts with ACCESS EXCLUSIVE.
     let blocker_pool = pool.clone();
+    let statement_start = std::time::Instant::now();
     let blocked_task = tokio::spawn(async move {
-        let _ = sqlx::query("SELECT * FROM test_blocking_rel")
-            .fetch_optional(&blocker_pool)
-            .await;
+        let _ = sqlx::query(
+            "DO $$ BEGIN PERFORM pg_sleep(2); PERFORM * FROM test_blocking_rel; END $$",
+        )
+        .execute(&blocker_pool)
+        .await;
     });
 
     // Allow the lock-wait to establish.
-    tokio::time::sleep(tokio::time::Duration::from_millis(600)).await;
+    for _ in 0..100 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks
+             WHERE NOT granted AND relation = 'test_blocking_rel'::regclass)",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
 
     let registry = Registry::new();
     let collector = LocksCollector::new();
     collector.register_metrics(&registry)?;
     collector.collect(&pool).await?;
+    let statement_age = statement_start.elapsed().as_secs_f64();
 
     let families = registry.gather();
     let sum = |name: &str| -> f64 {
@@ -626,8 +643,89 @@ async fn test_blocking_metrics_detect_real_block() -> Result<()> {
         "expected longest_blocked_seconds > 0, got {longest}"
     );
     assert!(
+        longest < statement_age - 1.5,
+        "waited {longest} s, but the statement is {statement_age} s old and slept for 2 s first"
+    );
+    assert!(
         lock_waits >= 1.0,
         "expected >=1 ungranted lock wait, got {lock_waits}"
+    );
+    Ok(())
+}
+
+/// When a parallel worker waits, its leader is the blocked session, but the wait is recorded
+/// under the worker's pid. It must not read as "has waited for 0 seconds".
+#[tokio::test]
+async fn test_longest_blocked_counts_a_waiting_parallel_worker() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    for statement in [
+        "CREATE TABLE IF NOT EXISTS test_parallel_wait_rel (id INT)",
+        // The table is only named inside the function, so that the leader does not lock it.
+        "CREATE OR REPLACE FUNCTION test_parallel_wait() RETURNS bigint
+         LANGUAGE plpgsql PARALLEL SAFE STABLE
+         AS 'BEGIN RETURN (SELECT count(*) FROM test_parallel_wait_rel); END'",
+    ] {
+        sqlx::query(statement).execute(&pool).await?;
+    }
+
+    let mut holder = pool.begin().await?;
+    sqlx::query("LOCK TABLE test_parallel_wait_rel IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await?;
+
+    let mut waiter = pool.acquire().await?.detach();
+    let blocked_task = tokio::spawn(async move {
+        // The setting that forces a parallel plan was renamed in PostgreSQL 16.
+        sqlx::query(
+            "SELECT set_config(name, 'on', false) FROM pg_settings
+             WHERE name IN ('debug_parallel_query', 'force_parallel_mode')",
+        )
+        .execute(&mut waiter)
+        .await?;
+        sqlx::query("SELECT test_parallel_wait()")
+            .execute(&mut waiter)
+            .await
+    });
+
+    for _ in 0..100 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks
+             WHERE NOT granted AND relation = 'test_parallel_wait_rel'::regclass)",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+
+    let registry = Registry::new();
+    let collector = LocksCollector::new();
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+    let longest = registry
+        .gather()
+        .iter()
+        .filter(|family| family.name() == "pg_longest_blocked_seconds")
+        .flat_map(prometheus::proto::MetricFamily::get_metric)
+        .map(|metric| metric.get_gauge().value())
+        .fold(0.0, f64::max);
+
+    holder.commit().await?;
+    blocked_task.await??;
+    for statement in [
+        "DROP FUNCTION test_parallel_wait()",
+        "DROP TABLE test_parallel_wait_rel",
+    ] {
+        sqlx::query(statement).execute(&pool).await?;
+    }
+    pool.close().await;
+
+    assert!(
+        longest >= 0.5,
+        "the worker waited for over 0.5 s, got {longest}"
     );
     Ok(())
 }

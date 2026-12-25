@@ -11,7 +11,7 @@ SELECT
     blocked.pid                                               AS blocked_pid,
     blocked.usename                                           AS blocked_user,
     blocked.datname                                           AS datname,
-    round(extract(epoch FROM now() - blocked.query_start))::int AS wait_s,
+    round(extract(epoch FROM clock_timestamp() - w.waitstart))::int AS wait_s,
     left(regexp_replace(left(blocked.query, 256), '\s+', ' ', 'g'), 50) AS blocked_query,
     blocking.pid                                              AS blocking_pid,
     blocking.usename                                          AS blocking_user,
@@ -21,6 +21,12 @@ SELECT
 FROM pg_stat_activity blocked
 JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS bp(pid) ON true
 JOIN pg_stat_activity blocking ON blocking.pid = bp.pid
+LEFT JOIN LATERAL (
+    -- the session's own wait, or that of one of its parallel workers
+    SELECT min(l.waitstart) AS waitstart
+    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE NOT l.granted AND blocked.pid IN (a.pid, a.leader_pid)
+) w ON true
 WHERE cardinality(pg_blocking_pids(blocked.pid)) > 0
 ORDER BY wait_s DESC, blocked_pid
 LIMIT 50;
