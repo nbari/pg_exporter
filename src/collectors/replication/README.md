@@ -43,7 +43,9 @@ Labels: `slot_name`, `slot_type`, `database`
   following the WAL it replays.
   A slot that has not reserved WAL yet reports 0. A slot invalidated by
   `max_slot_wal_keep_size` has no `restart_lsn` any more and no series here; its
-  `pg_replication_slots_wal_status` is `lost`.
+  `pg_replication_slots_wal_status` is `lost`. A slot invalidated for another reason,
+  such as `idle_replication_slot_timeout`, keeps its `restart_lsn`, so its lag series
+  stays and keeps growing although its `pg_replication_slots_wal_status` is `lost`.
 - `pg_replication_slots_active` - Whether slot is active (1) or inactive (0)
 - `pg_replication_slots_wal_status` - 1 for the slot's current `wal_status`, which is an
   additional label: `reserved`, `extended`, `unreserved` or `lost`. There is no
