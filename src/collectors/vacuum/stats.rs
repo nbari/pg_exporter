@@ -21,7 +21,7 @@ pub struct VacuumStatsCollector {
     db_freeze_age_xids: IntGaugeVec, // pg_vacuum_database_freeze_age_xids{datname}
     // Global autovacuum_freeze_max_age (xids)
     freeze_max_age_xids: IntGauge, // pg_vacuum_freeze_max_age_xids
-    // Per-database % of max (rounded integer 0..100+, capped to 100 for display)
+    // Per-database % of max (rounded integer, above 100 when vacuum is late)
     db_freeze_age_pct_of_max: IntGaugeVec, // pg_vacuum_database_freeze_age_pct_of_max{datname}
     // The same three for multixact IDs, which wrap around independently of xids
     db_multixact_age: IntGaugeVec, // pg_vacuum_database_multixact_age{datname}
@@ -31,7 +31,8 @@ pub struct VacuumStatsCollector {
     autovac_workers: IntGaugeVec, // pg_vacuum_autovacuum_workers{datname}
 }
 
-/// `age` as a rounded integer percentage of `max`, capped to 0..=100 to keep dashboards sane.
+/// `age` as a rounded integer percentage of `max`. Not capped at 100: that is where
+/// autovacuum starts to act, which is routine, and what comes after must not look the same.
 fn percent_of_max(age: i64, max: i64) -> i64 {
     if max <= 0 {
         return 0;
@@ -41,7 +42,7 @@ fn percent_of_max(age: i64, max: i64) -> i64 {
         .saturating_mul(100)
         .saturating_add(denominator / 2)
         / denominator;
-    i64::try_from(rounded.clamp(0, 100)).unwrap_or(0)
+    i64::try_from(rounded.max(0)).unwrap_or(i64::MAX)
 }
 
 impl Default for VacuumStatsCollector {
@@ -77,7 +78,7 @@ impl VacuumStatsCollector {
         let db_freeze_age_pct_of_max = IntGaugeVec::new(
             Opts::new(
                 "pg_vacuum_database_freeze_age_pct_of_max",
-                "Freeze age as percent of autovacuum_freeze_max_age (0..100).",
+                "Freeze age as percent of autovacuum_freeze_max_age. Autovacuum acts at 100; far above it, vacuum does not finish or is blocked.",
             ),
             &["datname"],
         )
@@ -101,7 +102,7 @@ impl VacuumStatsCollector {
         let db_multixact_age_pct_of_max = IntGaugeVec::new(
             Opts::new(
                 "pg_vacuum_database_multixact_age_pct_of_max",
-                "Multixact age as percent of autovacuum_multixact_freeze_max_age (0..100).",
+                "Multixact age as percent of autovacuum_multixact_freeze_max_age. Autovacuum acts at 100; far above it, vacuum does not finish or is blocked.",
             ),
             &["datname"],
         )
@@ -326,12 +327,12 @@ mod tests {
     use super::percent_of_max;
 
     #[test]
-    fn percent_of_max_rounds_and_stays_within_bounds() {
+    fn percent_of_max_rounds_and_is_not_capped() {
         assert_eq!(percent_of_max(0, 200_000_000), 0);
         assert_eq!(percent_of_max(100_000_000, 200_000_000), 50);
         assert_eq!(percent_of_max(1_000_000, 200_000_000), 1);
-        assert_eq!(percent_of_max(300_000_000, 200_000_000), 100);
-        assert_eq!(percent_of_max(i64::MAX, 1), 100);
+        assert_eq!(percent_of_max(300_000_000, 200_000_000), 150);
+        assert_eq!(percent_of_max(i64::MAX, 1), i64::MAX);
         assert_eq!(percent_of_max(5, 0), 0);
     }
 }
