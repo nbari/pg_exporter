@@ -21,15 +21,16 @@ Compatible with `postgres_exporter` pg_replication namespace:
   standby streams and has replayed everything it received, otherwise the age of the last
   replayed transaction. A standby that is cut off from its primary, or that only restores
   archived WAL, therefore shows a growing lag, also when the primary is idle. There is no
-  series while a standby has WAL left to replay but has not replayed a transaction yet:
-  without a replay timestamp the lag is unknown. `pg_stat_replication_pg_wal_lsn_diff` on
+  series while a standby has WAL left to replay, or cannot reach its primary, and has not
+  replayed a transaction since it started: without a replay timestamp the lag is unknown. `pg_stat_replication_pg_wal_lsn_diff` on
   the primary shows it in bytes.
   The standby only knows what its sender tells it, so two cases still read 0: a cascading
   standby whose upstream is cut off (monitor every server of a cascade; the upstream shows
   the lag), and a sender that hangs, until `wal_receiver_timeout` ends the connection.
 - `pg_replication_is_replica` - Whether server is replica (1) or primary (0)
 - `pg_replication_last_replay_seconds` - Age of last transaction replay in seconds; no
-  series on a standby that has not replayed a transaction yet
+  series on a standby that has not replayed a transaction yet. It keeps growing on a
+  promoted server, so alert on it together with `pg_replication_is_replica == 1`
 
 ### pg_stat_replication (servers with standbys: a primary, or the upstream of a cascade)
 
@@ -99,12 +100,17 @@ pg_exporter --dsn postgresql://user@localhost/postgres --no-collector.replicatio
 
 ```promql
 pg_replication_lag_seconds > 10
+  or (pg_replication_is_replica == 1 unless pg_replication_lag_seconds)
 ```
+
+The second line catches a standby whose lag is unknown, for example one that never reached
+its primary.
 
 ### Alert on high WAL lag between primary and replicas
 
 ```promql
-pg_stat_replication_pg_wal_lsn_diff > 1073741824  # 1GB in bytes
+# without the pid, a standby that keeps reconnecting does not restart the alert's `for`
+max without (pid) (pg_stat_replication_pg_wal_lsn_diff) > 1073741824  # 1GB in bytes
 ```
 
 ### Check for inactive replication slots

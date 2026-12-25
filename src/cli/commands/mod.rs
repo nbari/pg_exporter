@@ -95,7 +95,7 @@ pub fn new() -> Command {
                 .long("exclude-databases")
                 .help("Comma-separated list of databases to exclude (exact/case-sensitive)")
                 .env("PG_EXPORTER_EXCLUDE_DATABASES")
-                .value_name("template0,template1,...")
+                .value_name("db1,db2,...")
                 .value_delimiter(',') // split CLI and env values by comma
                 .action(ArgAction::Append), // allow repeated flags if desired
         )

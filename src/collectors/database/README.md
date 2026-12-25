@@ -19,10 +19,13 @@ References:
   - Comma-separated list of database names to exclude (exact, case-sensitive matches).
   - Example:
     ```bash
-    export PG_EXPORTER_EXCLUDE_DATABASES="postgres,template0,template1"
+    export PG_EXPORTER_EXCLUDE_DATABASES="scratch,staging"
     ```
 
 Notes:
+- An excluded database has no wraparound metrics (`pg_vacuum_database_freeze_age_*`) either.
+  Do not exclude `template0` and `template1`: they can bring the cluster to a wraparound
+  stop like any other database.
 - Exclusions are applied server-side in a single query (efficient).
 - The variable is read at startup; restart the exporter to apply changes.
 - The list is global: the `activity` collector applies it as well, including to the

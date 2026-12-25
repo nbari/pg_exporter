@@ -214,10 +214,9 @@ The standard collectors do not need `SUPERUSER`, `REPLICATION`, `BYPASSRLS`, `pg
 `pg_signal_backend`, server-file roles, or `SELECT` on application tables. `pg_monitor`
 includes `pg_read_all_settings`, `pg_read_all_stats`, and `pg_stat_scan_tables`; it can expose
 sensitive operational information such as other users' query text, so reserve the login for
-the exporter. With `--collector.statements` that text is also exported as a metric label,
-which can republish a password from a statement such as `CREATE ROLE ... PASSWORD '...'`,
-or a literal that a client wrote into an ordinary statement instead of binding it;
-see [Secrets in `query_short`](src/collectors/statements/README.md#secrets-in-query_short).
+the exporter. With `--collector.statements` that text is also exported as a metric label.
+A password in a statement such as `CREATE ROLE ... PASSWORD '...'` is masked, but a literal
+that a client wrote into an ordinary statement instead of binding it can be republished; see [Secrets in `query_short`](src/collectors/statements/README.md#secrets-in-query_short).
 `--collector.sequences` is the one collector that needs an extra grant; see its
 [required privileges](src/collectors/sequences/README.md#required-privileges). Like
 `CONNECT`, that grant has to cover what is created later: its default privileges must
@@ -246,7 +245,9 @@ Expected results include `rolsuper = false`, `rolinherit = true`, `rolconnlimit 
 
 Without `pg_monitor`, PostgreSQL hides the sessions of other roles. The exporter then logs a
 warning and leaves out the connection, wait event, long-running query and TLS connection
-metrics, instead of reporting 0 for what it cannot see.
+metrics, instead of reporting 0 for what it cannot see. The metrics of blocked sessions
+(`pg_blocked_sessions`, `pg_blocking_sessions`, `pg_longest_blocked_seconds`) are missing as
+well, which looks the same as nobody being blocked.
 
 #### Connection exhaustion and reserved monitoring slots
 

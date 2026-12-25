@@ -117,6 +117,9 @@ exposes who is blocked, who is blocking, and for how long.
 | `pg_longest_blocked_seconds{datname}` | How long the longest-waiting blocked session has been waiting for its lock. |
 | `pg_lock_waits{datname,mode}` | **Ungranted** locks by lock mode — shows *which* lock type is contended. |
 
+These need `pg_monitor`. Without it PostgreSQL hides who is blocked, and no series looks the
+same as nobody being blocked.
+
 Quick triage:
 
 ```promql
@@ -160,7 +163,7 @@ LEFT JOIN LATERAL (
     WHERE NOT l.granted AND blocked.pid IN (a.pid, a.leader_pid)
 ) w ON true
 WHERE cardinality(pg_blocking_pids(blocked.pid)) > 0
-ORDER BY wait_s DESC;
+ORDER BY wait_s DESC NULLS LAST;
 ```
 
 Then act: `SELECT pg_terminate_backend(<blocking_pid>);`, or fix the root cause
@@ -501,9 +504,9 @@ and stall — even while `shared_buffers` looks healthy. The opt-in `slru` colle
 # Per-cache hit ratio — sustained low values on a specific `name` pinpoint the pressure
 rate(pg_stat_slru_blks_hit_total{job="$job", instance="$instance"}[5m])
 /
-clamp_min(
+((
   rate(pg_stat_slru_blks_hit_total{job="$job", instance="$instance"}[5m])
-  + rate(pg_stat_slru_blks_read_total{job="$job", instance="$instance"}[5m]), 1)
+  + rate(pg_stat_slru_blks_read_total{job="$job", instance="$instance"}[5m])) > 0)
 
 # Disk reads per cache — the direct thrash signal
 rate(pg_stat_slru_blks_read_total{job="$job", instance="$instance"}[5m])
@@ -655,8 +658,9 @@ rate(postgres_pg_stat_statements_temp_blks_written_total{job="$job", instance="$
 ```
 
 The `statements` collector selects the **deduplicated union** of the top N by
-`total_exec_time` and the top N by `temp_blks_written`, so a heavy spiller that is not one
-of the slowest queries still appears (at most `2 x --statements.top-n` series per metric).
+`total_exec_time`, `temp_blks_written`, `calls`, `mean_exec_time` and `wal_bytes`, so a heavy
+spiller that is not one of the slowest queries still appears (at most
+`5 x --statements.top-n` series per metric).
 
 For live attribution, set `log_temp_files` to a few megabytes: PostgreSQL then logs every
 temporary file larger than the threshold together with the statement that created it.
@@ -708,6 +712,7 @@ That is deliberate. A zero is a claim, and for several metrics it is a false one
 | `pg_ssl_certificate_expiry_seconds 0` | it expires now | unknown |
 | `pg_stat_checkpointer_timed_total 0` | no checkpoint has ever run | the view needs PostgreSQL 17 |
 | `pg_last_checkpoint_age_seconds 0` | a checkpoint just completed | `pg_control_checkpoint()` is unavailable |
+| `pg_replication_lag_seconds 0` | the standby is caught up | it never reached its primary, or has replayed nothing yet |
 | `pg_stat_archiver_last_archived_age_seconds 0` | WAL was archived a moment ago | nothing has ever been archived |
 
 The archiver row is the one most installations will notice. With `archive_mode = off` — the

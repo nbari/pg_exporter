@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pg_vacuum_database_multixact_age_pct_of_max`. Multixact IDs wrap around independently of
   transaction IDs, and their age was not measured. The age does not show how full the
   multixact member space is, which can run out earlier before PostgreSQL 19.
+- `pg_stat_checkpointer_done_total` (PostgreSQL 18+) counts completed checkpoints. The `timed`
+  counter includes those that were skipped because the server was idle.
 - Dashboard: panels for the WAL status of every replication slot, the WAL each slot retains,
   and the multixact age. A lost slot was not visible on the dashboard.
 
@@ -37,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exported too, not only those with the most total time or temporary files. The dashboard
   ranks by them, and could miss a cheap statement that runs very often. There are now up to
   `5 x --statements.top-n` series per metric instead of `2 x`.
+- Vacuum: `pg_vacuum_database_freeze_age_pct_of_max` is not capped at 100 any more. 100 is
+  where autovacuum starts to act, and a database close to a wraparound stop looked the same.
 - Index: `pg_index_unused_count` and `pg_index_unused_size_bytes` have no series for a
   database with `track_counts = off`, where every index looks unused.
 - TLS: `pg_ssl_connection_bits_avg` has no series when there is no TLS connection. It was 0.
@@ -71,6 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   There is no series in these cases, and none for the CPU time while it is incomplete. An
   unreadable CPU time, or a new process with the PID of an old one, could add all the time a
   process had ever used to `pg_system_process_group_cpu_seconds_total`.
+- System: `pg_system_process_group_cpu_seconds_total` missed the processes that started or
+  ended between two scrapes. With one connection per query, or with parallel queries, most
+  of the CPU time was missing. On Linux it is complete now, so expect higher values.
+- System: without any `postgres*` process, for example when PostgreSQL runs on another host,
+  the CPU and memory of the group have no series. The memory was 0.
 - Locks: `pg_longest_blocked_seconds` counted from the start of the blocked statement. It
   counts from the moment the wait for the lock began.
 - Vacuum: the `pg_vacuum_database_freeze_age_*` metrics left out templates and databases
@@ -84,6 +93,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hit ratio could show as 20%. This affected the average checkpoint time, the I/O latency
   panels, the FPI ratio, and the buffer and SLRU cache hit ratios. They show no value now
   when nothing happened, and the average checkpoint time covers the last hour.
+
+### Security
+
+- Statements: a password in `CREATE ROLE ... PASSWORD '...'`, a subscription's `CONNECTION`
+  string and the `OPTIONS (...)` of foreign servers and user mappings are masked in the
+  `query_short` label. PostgreSQL stores these statements as they were sent, so the password
+  was exported when the statement was among the top N. What Prometheus already scraped
+  stays there: change passwords that were exposed.
 
 ## [0.25.1] - 2026-12-19
 

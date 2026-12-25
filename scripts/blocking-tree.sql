@@ -28,5 +28,5 @@ LEFT JOIN LATERAL (
     WHERE NOT l.granted AND blocked.pid IN (a.pid, a.leader_pid)
 ) w ON true
 WHERE cardinality(pg_blocking_pids(blocked.pid)) > 0
-ORDER BY wait_s DESC, blocked_pid
+ORDER BY wait_s DESC NULLS LAST, blocked_pid
 LIMIT 50;

@@ -157,6 +157,7 @@ these tests tie every panel query back to a metric the exporter actually produce
 | --- | --- | --- |
 | `dashboard_defaults_to_a_selectable_one_minute_refresh` | no | an import default incompatible with Grafana instances requiring a one-minute refresh, or a missing picker option |
 | `state_timelines_show_their_value_mappings` | no | a state timeline whose color mode ignores its value mappings, so that a bad state looks good |
+| `dashboard_never_clamps_a_rate_to_one_per_second` | no | an average or ratio that is wrong on a quiet server |
 | `dashboard_metrics_are_declared_in_source` | no | a panel querying a metric name that exists nowhere in `src/` (typos, renames) |
 | `dashboard_metrics_are_exported_by_collectors` | yes | a metric that exists as a string in the source but never actually reaches `/metrics` |
 | `conditional_metrics_are_still_referenced_by_the_dashboard` | no | stale `CONDITIONAL_METRICS` entries that would mask a real regression |
