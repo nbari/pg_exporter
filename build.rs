@@ -1,6 +1,7 @@
 //! Build the version line from the packaged commit, or the checkout's commit
 //! and date. Source archives without revision metadata use the package version.
-//! The long CLI output also reports the compiled telemetry capability.
+//! The long CLI output also reports the compiled telemetry capability. `/health` and the
+//! build information metric show the full hash of the same commit.
 
 use std::{
     env, fs,
@@ -24,10 +25,14 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
 
-    let long_version = match packaged_commit(&manifest_dir)
+    let commit = packaged_commit(&manifest_dir)
         .map(|sha| (sha, None))
-        .or_else(|| git_commit(&manifest_dir))
-    {
+        .or_else(|| git_commit(&manifest_dir));
+    if let Some((sha, _)) = &commit {
+        println!("cargo:rustc-env=PG_EXPORTER_GIT_COMMIT={sha}");
+    }
+
+    let long_version = match commit {
         Some((sha, Some(date))) => format!("{version} ({} {date})", short(&sha)),
         Some((sha, None)) => format!("{version} ({})", short(&sha)),
         None => version,

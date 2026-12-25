@@ -131,7 +131,7 @@ depends = ""
 maintainer-scripts = "contrib/debian"
 
 [build-dependencies]
-built = { version = "0.9.0", features = ["git2"] }
+built = "0.9.0"
 
 [profile.release]
 lto = "fat"

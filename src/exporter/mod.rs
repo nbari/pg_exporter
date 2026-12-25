@@ -42,7 +42,8 @@ pub mod built_info {
     include!(concat!(env!("OUT_DIR"), "/built.rs"));
 }
 
-pub const GIT_COMMIT_HASH: Option<&str> = built_info::GIT_COMMIT_HASH;
+/// The full hash of the commit this was built from, found by `build.rs`.
+pub const GIT_COMMIT_HASH: Option<&str> = option_env!("PG_EXPORTER_GIT_COMMIT");
 
 /// Starts the `PostgreSQL` metrics exporter
 ///
@@ -584,8 +585,8 @@ mod tests {
                 "Git commit hash should be hex digits, got: {hash}"
             );
         } else {
-            // None is valid when not built from git (e.g., cargo install from crates.io)
-            println!("No git commit hash available (normal for crates.io installs)");
+            // None is valid when built from a source tarball without git information
+            println!("No git commit hash available (normal for a source tarball)");
         }
     }
 
