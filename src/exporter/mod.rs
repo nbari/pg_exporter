@@ -360,8 +360,23 @@ fn on_response<B>(response: &axum::http::Response<B>, latency: Duration, span: &
 mod tests {
     use super::*;
 
+    /// `tracing` decides once per call site whether it is enabled. A test on another thread
+    /// that reaches the same call site first, without a subscriber, can leave it disabled
+    /// here. Rebuilding the decisions afterwards settles it.
     #[test]
     fn response_records_status_on_request_span() -> Result<()> {
+        let mut outcome = check_status_on_request_span();
+        for _ in 0..5 {
+            if outcome.is_ok() {
+                break;
+            }
+            tracing::callsite::rebuild_interest_cache();
+            outcome = check_status_on_request_span();
+        }
+        outcome
+    }
+
+    fn check_status_on_request_span() -> Result<()> {
         use crate::trace_capture;
         use anyhow::{Context as _, ensure};
 
@@ -405,6 +420,19 @@ mod tests {
     /// HTTP layer's "response failed") buried everything else in the log.
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_failed_health_check_logs_one_error() -> Result<()> {
+        // Again when the call sites were disabled, see the test above.
+        let mut outcome = check_failed_health_check_logs_one_error().await;
+        for _ in 0..5 {
+            if outcome.is_ok() {
+                break;
+            }
+            tracing::callsite::rebuild_interest_cache();
+            outcome = check_failed_health_check_logs_one_error().await;
+        }
+        outcome
+    }
+
+    async fn check_failed_health_check_logs_one_error() -> Result<()> {
         use crate::trace_capture;
         use anyhow::ensure;
         use tower::ServiceExt as _;

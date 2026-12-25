@@ -568,7 +568,9 @@ async fn test_blocking_metrics_non_negative() -> Result<()> {
 // for two seconds before it needs the lock, which must not count as waiting.
 #[tokio::test]
 async fn test_blocking_metrics_detect_real_block() -> Result<()> {
-    let pool = common::create_test_pool().await?;
+    // Other tests block sessions as well, so only this database counts.
+    let test_db = common::IsolatedTestDatabase::new("real_block").await?;
+    let pool = test_db.pool().clone();
     sqlx::query("CREATE TABLE IF NOT EXISTS test_blocking_rel (id INT PRIMARY KEY)")
         .execute(&pool)
         .await?;
@@ -614,7 +616,15 @@ async fn test_blocking_metrics_detect_real_block() -> Result<()> {
     let families = registry.gather();
     let sum = |name: &str| -> f64 {
         families.iter().find(|m| m.name() == name).map_or(0.0, |f| {
-            f.get_metric().iter().map(|m| m.get_gauge().value()).sum()
+            f.get_metric()
+                .iter()
+                .filter(|m| {
+                    m.get_label().iter().any(|label| {
+                        label.name() == "datname" && label.value() == test_db.database_name()
+                    })
+                })
+                .map(|m| m.get_gauge().value())
+                .sum()
         })
     };
     let blocked = sum("pg_blocked_sessions");
@@ -625,10 +635,8 @@ async fn test_blocking_metrics_detect_real_block() -> Result<()> {
     // Release tx1 and let the blocked statement finish before asserting/cleanup.
     tx1.commit().await?;
     let _ = blocked_task.await;
-    sqlx::query("DROP TABLE IF EXISTS test_blocking_rel")
-        .execute(&pool)
-        .await?;
-    pool.close().await;
+    drop(pool);
+    test_db.cleanup().await?;
 
     assert!(
         blocked >= 1.0,
