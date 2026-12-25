@@ -1,7 +1,10 @@
-use crate::collectors::{Collected, Collector, i64_to_f64, util::get_excluded_databases};
+use crate::collectors::{
+    Collected, Collector, NO_LABELS, i64_to_f64,
+    util::{get_excluded_databases, session_details_visible},
+};
 use anyhow::Result;
 use futures::future::BoxFuture;
-use prometheus::{Gauge, GaugeVec, IntGauge, IntGaugeVec, Opts, Registry};
+use prometheus::{GaugeVec, IntGaugeVec, Opts, Registry};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tracing::{debug, info_span, instrument};
@@ -37,8 +40,8 @@ pub struct QueriesCollector {
     max_query_duration: GaugeVec,   // {datname} - longest query in seconds
 
     // Global metrics (cross-database)
-    oldest_query_age: Gauge,        // Oldest query across all databases (seconds)
-    total_long_running: IntGauge,   // Total queries running >5 minutes
+    oldest_query_age: GaugeVec,        // Oldest query across all databases (seconds)
+    total_long_running: IntGaugeVec,   // Total queries running >5 minutes
 
     // Breakdown by state (what are slow queries doing?)
     long_running_by_state: IntGaugeVec,  // {datname, state} - active, waiting, etc.
@@ -107,16 +110,16 @@ impl QueriesCollector {
         )
         .expect("Failed to create pg_stat_activity_max_query_duration_seconds");
 
-        let oldest_query_age = Gauge::with_opts(Opts::new(
+        let oldest_query_age = GaugeVec::new(Opts::new(
             "pg_stat_activity_oldest_query_age_seconds",
             "Age in seconds of the oldest running query across all databases. Alert when >3600 (1 hour)",
-        ))
+        ), &NO_LABELS)
         .expect("Failed to create pg_stat_activity_oldest_query_age_seconds");
 
-        let total_long_running = IntGauge::with_opts(Opts::new(
+        let total_long_running = IntGaugeVec::new(Opts::new(
             "pg_stat_activity_total_long_running",
             "Total number of queries running for more than 5 minutes across all databases",
-        ))
+        ), &NO_LABELS)
         .expect("Failed to create pg_stat_activity_total_long_running");
 
         let long_running_by_state = IntGaugeVec::new(
@@ -156,8 +159,8 @@ impl QueriesCollector {
         self.queries_over_1h.reset();
         self.queries_over_6h.reset();
         self.max_query_duration.reset();
-        self.oldest_query_age.set(0.0);
-        self.total_long_running.set(0);
+        self.oldest_query_age.reset();
+        self.total_long_running.reset();
         self.long_running_by_state.reset();
         self.long_running_by_wait_event.reset();
     }
@@ -195,6 +198,10 @@ impl Collector for QueriesCollector {
     )]
     fn collect_once<'a>(&'a self, pool: &'a PgPool) -> BoxFuture<'a, Result<Collected>> {
         Box::pin(async move {
+            if !session_details_visible(pool).await? {
+                return Ok(Collected::Skipped);
+            }
+
             let excluded: Vec<String> = get_excluded_databases().to_vec();
 
             // Query for long-running queries
@@ -296,8 +303,8 @@ impl Collector for QueriesCollector {
             }
 
             // Set global metrics
-            self.total_long_running.set(total_long);
-            self.oldest_query_age.set(global_oldest);
+            self.total_long_running.with_label_values(&NO_LABELS).set(total_long);
+            self.oldest_query_age.with_label_values(&NO_LABELS).set(global_oldest);
 
             // Set per-database duration bucket metrics
             for (db, count) in &db_counts_5m {
@@ -351,7 +358,7 @@ impl Collector for QueriesCollector {
 
 #[cfg(test)]
 mod tests {
-    use super::QueriesCollector;
+    use super::{NO_LABELS, QueriesCollector};
     use prometheus::core::Collector;
 
     fn collected_metric_count(metric_families: &[prometheus::proto::MetricFamily]) -> usize {
@@ -377,8 +384,8 @@ mod tests {
             .long_running_by_wait_event
             .with_label_values(&["postgres", "Lock"])
             .set(1);
-        collector.oldest_query_age.set(601.0);
-        collector.total_long_running.set(1);
+        collector.oldest_query_age.with_label_values(&NO_LABELS).set(601.0);
+        collector.total_long_running.with_label_values(&NO_LABELS).set(1);
 
         collector.reset_all();
 
@@ -395,10 +402,7 @@ mod tests {
             collected_metric_count(&collector.long_running_by_wait_event.collect()),
             0
         );
-        assert!(
-            (collector.oldest_query_age.get() - 0.0).abs() < f64::EPSILON,
-            "oldest_query_age should reset to zero"
-        );
-        assert_eq!(collector.total_long_running.get(), 0);
+        assert_eq!(collected_metric_count(&collector.oldest_query_age.collect()), 0);
+        assert_eq!(collected_metric_count(&collector.total_long_running.collect()), 0);
     }
 }

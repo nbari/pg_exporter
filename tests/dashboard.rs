@@ -48,6 +48,10 @@ const CONDITIONAL_METRICS: &[(&str, &str)] = &[
         "requires a session blocked on a lock",
     ),
     (
+        "pg_ssl_connection_bits_avg",
+        "requires TLS client connections",
+    ),
+    (
         "pg_ssl_connections_by_cipher",
         "requires TLS client connections",
     ),

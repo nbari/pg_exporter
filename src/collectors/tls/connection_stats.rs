@@ -1,4 +1,4 @@
-use crate::collectors::util::{QueryFailure, classify_query_error};
+use crate::collectors::util::{QueryFailure, classify_query_error, session_details_visible};
 use crate::collectors::{Collected, Collector, NO_LABELS, i64_to_f64};
 use anyhow::Result;
 use futures::future::BoxFuture;
@@ -96,6 +96,11 @@ impl Collector for ConnectionTlsCollector {
             // cache, which reports 0 when unset — so it skipped the whole collector
             // unconditionally outside the normal startup path. SQLSTATE classification
             // below is the defensive fallback instead.
+            // Hidden sessions are missing from the view, and would read as "no TLS connections".
+            if !session_details_visible(pool).await? {
+                return Ok(Collected::Skipped);
+            }
+
             let span = info_span!(
                 "db.query",
                 db.system = "postgresql",
@@ -124,7 +129,8 @@ impl Collector for ConnectionTlsCollector {
                     self.pg_ssl_connections_total.with_label_values(&NO_LABELS).set(0.0);
                     self.pg_ssl_connections_by_version.reset();
                     self.pg_ssl_connections_by_cipher.reset();
-                    self.pg_ssl_connection_bits_avg.with_label_values(&NO_LABELS).set(0.0);
+                    // No connection, or none with a known key size, has no average.
+                    self.pg_ssl_connection_bits_avg.reset();
 
                     if rows.is_empty() {
                         // No SSL connections

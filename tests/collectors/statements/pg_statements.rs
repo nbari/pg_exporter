@@ -1013,11 +1013,13 @@ async fn test_pg_statements_exports_the_leader_of_every_ranking() -> Result<()> 
     }
 
     let leaders = "WITH s AS (
-            SELECT s.* FROM pg_stat_statements(false) s
+            SELECT s.* FROM pg_stat_statements(true) s
             NATURAL JOIN (VALUES (true)) AS top_level_only(toplevel)
             JOIN pg_database d ON d.oid = s.dbid
             WHERE s.queryid IS NOT NULL AND s.total_exec_time > 0
               AND d.datname NOT IN ('template0', 'template1')
+              -- the collector leaves out its own statements
+              AND s.query NOT LIKE '%pg_exporter:statements%'
         )
         SELECT ARRAY[
             (SELECT queryid::text FROM s ORDER BY calls DESC LIMIT 1),

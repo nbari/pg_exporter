@@ -1,4 +1,4 @@
-use crate::collectors::{Collected, Collector, i64_to_f64, util::get_excluded_databases};
+use crate::collectors::{Collected, Collector, i64_to_f64, util::{get_excluded_databases, session_details_visible}};
 use anyhow::Result;
 use futures::future::BoxFuture;
 use prometheus::{GaugeVec, Opts, Registry};
@@ -79,6 +79,10 @@ impl Collector for WaitEventsCollector {
     )]
     fn collect_once<'a>(&'a self, pool: &'a PgPool) -> BoxFuture<'a, Result<Collected>> {
         Box::pin(async move {
+            if !session_details_visible(pool).await? {
+                return Ok(Collected::Skipped);
+            }
+
             // Reset existing label sets (span for reset + update phase)
             let reset_span = info_span!("wait_events.reset_metrics");
             {
@@ -145,7 +149,7 @@ impl Collector for WaitEventsCollector {
                 for row in &rows {
                     let event_type: String = row.try_get("wait_event_type")?;
                     let event: String = row.try_get("wait_event")?;
-                    let count: i64 = row.try_get::<i64, _>("count").unwrap_or(0);
+                    let count: i64 = row.try_get("count")?;
 
                     debug!(
                         wait_event_type = %event_type,

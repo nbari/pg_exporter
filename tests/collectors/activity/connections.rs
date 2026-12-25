@@ -304,3 +304,78 @@ async fn test_connections_collector_detects_on_cpu_backend() -> Result<()> {
     );
     Ok(())
 }
+
+/// Without `pg_monitor` the sessions of other roles are hidden. Counting them as 0 made a
+/// server that is out of connections look idle, so these metrics must be absent.
+#[tokio::test]
+async fn test_hidden_sessions_are_not_counted_as_zero() -> Result<()> {
+    use pg_exporter::collectors::{
+        activity::ActivityCollector, tls::connection_stats::ConnectionTlsCollector,
+    };
+
+    let admin = common::create_test_pool().await?;
+    let role = format!("pgx_plain_{}", std::process::id());
+    let run = |statement: String| {
+        let admin = admin.clone();
+        async move {
+            sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                .execute(&admin)
+                .await
+        }
+    };
+    run(format!("CREATE ROLE {role} LOGIN PASSWORD 'x'")).await?;
+
+    let collected = async {
+        let database: String = sqlx::query_scalar("SELECT current_database()::text")
+            .fetch_one(&admin)
+            .await?;
+        let dsn = common::dsn_for_database_role(&common::get_test_dsn(), &database, &role, "x")?;
+        let mut results = Vec::new();
+        for grant in [false, true] {
+            if grant {
+                run(format!("GRANT pg_monitor TO {role}")).await?;
+            }
+            let pool = sqlx::PgPool::connect(&dsn).await?;
+            let registry = Registry::new();
+            let activity = ActivityCollector::new();
+            let tls = ConnectionTlsCollector::new();
+            activity.register_metrics(&registry)?;
+            tls.register_metrics(&registry)?;
+            activity.collect(&pool).await?;
+            tls.collect(&pool).await?;
+            pool.close().await;
+            results.push(
+                registry
+                    .gather()
+                    .iter()
+                    .filter(|family| !family.get_metric().is_empty())
+                    .map(|family| family.name().to_string())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        anyhow::Ok(results)
+    }
+    .await;
+    run(format!("DROP ROLE {role}")).await?;
+    admin.close().await;
+
+    let results = collected?;
+    let [hidden, visible] = results.as_slice() else {
+        panic!("expected two results, got {results:?}");
+    };
+    assert_eq!(hidden, &["pg_stat_activity_max_connections"]);
+    for metric in [
+        "pg_stat_activity_used_connections",
+        "pg_stat_activity_utilization_ratio",
+        "pg_stat_activity_active_connections",
+        "pg_stat_activity_total_long_running",
+        "pg_wait_event_type",
+        "pg_ssl_connections_total",
+    ] {
+        assert!(
+            visible.iter().any(|name| name == metric),
+            "{metric} is missing with pg_monitor: {visible:?}"
+        );
+    }
+    Ok(())
+}

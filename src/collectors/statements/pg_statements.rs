@@ -1,7 +1,7 @@
 use crate::collectors::{Collected, Collector, i64_to_f64,
     config::DEFAULT_STATEMENTS_QUERY_TEXT_REFRESH,
     util::{
-        MS_TO_SEC, QueryFailure, TEMPLATE0, TEMPLATE1, classify_query_error, is_undefined_column,
+        MS_TO_SEC, SEES_ALL_STATS_SQL, QueryFailure, TEMPLATE0, TEMPLATE1, classify_query_error, is_undefined_column,
     },
 };
 use anyhow::Result;
@@ -348,10 +348,10 @@ impl PgStatementsCollector {
     /// query-text file nor materializes any text: the tuplestore holds only fixed-width
     /// counters, which keeps the scrape off `work_mem` and out of `base/pgsql_tmp`.
     ///
-    /// Rows are the deduplicated union of the top N by total execution time and the top
-    /// N by temporary blocks written, so at most `2 * top_n` series are exported per
-    /// metric. Without the second ranking a statement writing gigabytes of temporary
-    /// files stays invisible whenever it is not also one of the slowest statements.
+    /// Rows are the deduplicated union of the top N by total execution time, temporary
+    /// blocks written, calls, mean execution time and WAL bytes, so at most `5 * top_n`
+    /// series are exported per metric. By total time alone, a statement writing gigabytes
+    /// of temporary files stays invisible whenever it is not also one of the slowest.
     ///
     /// `$1` carries this collector's own `queryid`s, `$2` the per-ranking limit.
     ///
@@ -473,7 +473,7 @@ impl PgStatementsCollector {
                 sel.temp_blks_read,
                 sel.temp_blks_written,
                 sel.wal_bytes,
-                pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS sees_all_statements
+                {SEES_ALL_STATS_SQL} AS sees_all_statements
             FROM selected sel
             LEFT JOIN pg_roles r ON r.oid = sel.userid
             "

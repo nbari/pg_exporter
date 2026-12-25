@@ -13,7 +13,7 @@ use std::{
     str::FromStr,
     sync::{
         Arc, PoisonError, RwLock,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     time::Duration,
 };
@@ -21,6 +21,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
+use tracing::warn;
 
 /// Global holder for excluded databases, set once at startup via CLI/env.
 static EXCLUDED: OnceCell<Arc<[String]>> = OnceCell::new();
@@ -513,6 +514,48 @@ pub fn is_undefined_database(error: &sqlx::Error) -> bool {
         error,
         sqlx::Error::Database(db_error) if db_error.code().as_deref() == Some(UNDEFINED_DATABASE)
     )
+}
+
+/// Set while the missing privilege has been reported, so that it is logged once and again
+/// only after the privilege was granted and taken away.
+static HIDDEN_SESSIONS_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// SQL expression: whether the role sees the statistics of every other role, which
+/// `pg_monitor` includes. Before `PostgreSQL` 15 the server asks for the bare membership,
+/// since then for a role whose privileges are inherited.
+pub const SEES_ALL_STATS_SQL: &str = "pg_has_role(current_user, 'pg_read_all_stats', \
+     CASE WHEN current_setting('server_version_num')::int < 150000 THEN 'MEMBER' ELSE 'USAGE' END)";
+
+/// Whether the exporter role sees the details of the sessions of other roles.
+///
+/// Without `pg_read_all_stats`, `PostgreSQL` shows those sessions in `pg_stat_activity` with
+/// a NULL `state`, `backend_type`, `query_start` and so on, and leaves them out of
+/// `pg_stat_ssl`. Counted anyway, a server that is out of connections reads as idle, so a
+/// collector must not publish such counts.
+///
+/// This asks for the privilege and not for hidden sessions: a hidden row does not say what it
+/// is (a client, one that is still logging in, a replication worker), and one can appear
+/// between this query and the next.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub async fn session_details_visible(pool: &PgPool) -> Result<bool> {
+    let sql = format!("SELECT {SEES_ALL_STATS_SQL}");
+    let visible: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .fetch_one(pool)
+        .await?;
+
+    if visible {
+        HIDDEN_SESSIONS_WARNED.store(false, Ordering::Relaxed);
+    } else if !HIDDEN_SESSIONS_WARNED.swap(true, Ordering::Relaxed) {
+        warn!(
+            "the exporter role cannot see the sessions of other roles; connection, wait event, \
+             long-running query and TLS connection metrics will not be published \
+             (GRANT pg_monitor TO <exporter role>)"
+        );
+    }
+    Ok(visible)
 }
 
 /// Resolves `server_version_num`, preferring the value cached at startup and falling

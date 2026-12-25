@@ -1,7 +1,10 @@
-use crate::collectors::{Collected, Collector, i64_to_f64, util::get_excluded_databases};
+use crate::collectors::{
+    Collected, Collector, NO_LABELS, i64_to_f64,
+    util::{get_excluded_databases, session_details_visible},
+};
 use anyhow::Result;
 use futures::future::BoxFuture;
-use prometheus::{Gauge, IntGauge, IntGaugeVec, Opts, Registry};
+use prometheus::{GaugeVec, IntGauge, IntGaugeVec, Opts, Registry};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tracing::{debug, info_span, instrument};
@@ -40,9 +43,9 @@ pub struct ConnectionsCollector {
     // Connection pool saturation metrics (new - K8s focused)
     // Help prevent connection exhaustion in containerized environments
     max_connections: IntGauge, // Total allowed connections (from pg_settings)
-    used_connections: IntGauge, // Current connections in use
-    utilization_ratio: Gauge,  // GOLD: used/max ratio (alert >0.8)
-    available_connections: IntGauge, // Connections still available
+    used_connections: IntGaugeVec, // Current connections in use
+    utilization_ratio: GaugeVec,  // GOLD: used/max ratio (alert >0.8)
+    available_connections: IntGaugeVec, // Connections still available
 
     // Dangerous states that indicate application bugs
     idle_in_transaction: IntGaugeVec, // Holding locks while idle
@@ -110,17 +113,19 @@ impl ConnectionsCollector {
             "pg_stat_activity_max_connections",
             "Maximum allowed connections (from pg_settings.max_connections)",
         );
-        let used_connections = int_gauge(
+        let used_connections = int_gauge_vec(
             "pg_stat_activity_used_connections",
             "Current number of connections in use (all client backends)",
+            &NO_LABELS,
         );
         let utilization_ratio = gauge(
             "pg_stat_activity_utilization_ratio",
             "Connection pool utilization ratio (used/max, 0.0-1.0). Alert when >0.8",
         );
-        let available_connections = int_gauge(
+        let available_connections = int_gauge_vec(
             "pg_stat_activity_available_connections",
             "Number of connections still available (max - used)",
+            &NO_LABELS,
         );
 
         let idle_in_transaction = int_gauge_vec(
@@ -167,6 +172,13 @@ impl ConnectionsCollector {
             idle_age_1h: idle_age_prolonged,
             idle_age_old,
         }
+    }
+
+    /// Removes what depends on seeing every connection.
+    fn reset_pool_metrics(&self) {
+        self.used_connections.reset();
+        self.utilization_ratio.reset();
+        self.available_connections.reset();
     }
 
     fn reset_label_metrics(&self) {
@@ -256,6 +268,11 @@ impl Collector for ConnectionsCollector {
             .await?;
 
             self.max_connections.set(max_conn);
+
+            if !session_details_visible(pool).await? {
+                self.reset_pool_metrics();
+                return Ok(Collected::Fresh);
+            }
 
             // 1) Compatibility metric: count by state (EXISTING - unchanged)
             //    Only count client backends to avoid background processes.
@@ -485,17 +502,17 @@ impl Collector for ConnectionsCollector {
             }
 
             // Set pool saturation metrics
-            self.used_connections.set(total_connections);
+            self.used_connections.with_label_values(&NO_LABELS).set(total_connections);
 
             let utilization = if max_conn > 0 {
                 i64_to_f64(total_connections) / i64_to_f64(max_conn)
             } else {
                 0.0
             };
-            self.utilization_ratio.set(utilization);
+            self.utilization_ratio.with_label_values(&NO_LABELS).set(utilization);
 
             let available = std::cmp::max(0, max_conn - total_connections);
-            self.available_connections.set(available);
+            self.available_connections.with_label_values(&NO_LABELS).set(available);
 
             debug!(
                 total_connections,
@@ -553,6 +570,7 @@ impl Collector for ConnectionsCollector {
     /// Delegates to the existing full reset.
     fn reset_metrics(&self) {
         self.reset_label_metrics();
+        self.reset_pool_metrics();
     }
 }
 
@@ -604,8 +622,8 @@ fn int_gauge(name: &str, help: &str) -> IntGauge {
 }
 
 #[allow(clippy::expect_used)]
-fn gauge(name: &str, help: &str) -> Gauge {
-    Gauge::with_opts(Opts::new(name, help)).expect("Failed to create gauge")
+fn gauge(name: &str, help: &str) -> GaugeVec {
+    GaugeVec::new(Opts::new(name, help), &NO_LABELS).expect("Failed to create gauge")
 }
 
 #[cfg(test)]

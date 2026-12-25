@@ -58,7 +58,7 @@ async fn test_connection_tls_aggregates_sessions_and_clears_stale_series() -> Re
             .lines()
             .filter(|line| line.starts_with("pg_"))
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["pg_ssl_connections_total 0", "pg_ssl_connection_bits_avg 0"])
+        BTreeSet::from(["pg_ssl_connections_total 0"])
     );
     pool.close().await;
     Ok(())
@@ -99,7 +99,7 @@ async fn test_connection_tls_collector_has_all_metrics() -> Result<()> {
 
     // Only Gauge metrics appear immediately after registration
     // GaugeVec metrics (with labels) only appear after at least one label value is set
-    let expected_gauge_metrics = vec!["pg_ssl_connections_total", "pg_ssl_connection_bits_avg"];
+    let expected_gauge_metrics = vec!["pg_ssl_connections_total"];
 
     for metric_name in expected_gauge_metrics {
         let found = metric_families.iter().any(|m| m.name() == metric_name);

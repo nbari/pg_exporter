@@ -244,6 +244,10 @@ SELECT pg_has_role('postgres_exporter', 'pg_monitor', 'USAGE') AS has_pg_monitor
 Expected results include `rolsuper = false`, `rolinherit = true`, `rolconnlimit = 5`, and
 `has_pg_monitor = true`.
 
+Without `pg_monitor`, PostgreSQL hides the sessions of other roles. The exporter then logs a
+warning and leaves out the connection, wait event, long-running query and TLS connection
+metrics, instead of reporting 0 for what it cannot see.
+
 #### Connection exhaustion and reserved monitoring slots
 
 `CONNECTION LIMIT 5` is a ceiling for the exporter role; it does **not** reserve five
