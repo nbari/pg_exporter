@@ -23,8 +23,8 @@ commonly misunderstood and the most useful for capacity/tuning decisions.
 | `pg_stat_checkpointer_timed_total` | counter | Checkpoints triggered by `checkpoint_timeout` (time-driven) |
 | `pg_stat_checkpointer_requested_total` | counter | Checkpoints triggered by other reasons, primarily WAL volume reaching `max_wal_size` (xlog-driven), plus manual `CHECKPOINT` |
 | `pg_stat_checkpointer_buffers_written_total` | counter | Buffers written during checkpoints |
-| `pg_stat_checkpointer_write_time_seconds_total` | counter | Cumulative time spent writing buffers (milliseconds) |
-| `pg_stat_checkpointer_sync_time_seconds_total` | counter | Cumulative time spent syncing buffers (milliseconds) |
+| `pg_stat_checkpointer_write_time_seconds_total` | counter | Cumulative time spent writing buffers, in seconds |
+| `pg_stat_checkpointer_sync_time_seconds_total` | counter | Cumulative time spent syncing buffers, in seconds |
 
 ### From `pg_control_checkpoint()` (all supported versions)
 
@@ -112,7 +112,7 @@ without understanding the availability tradeoff.
      / ( rate(pg_stat_checkpointer_timed_total[1h])
        + rate(pg_stat_checkpointer_requested_total[1h]) )
      ```
-     As this approaches `checkpoint_timeout`, the checkpointer cannot keep up; a
+     As this approaches `checkpoint_timeout` (both are in seconds), the checkpointer cannot keep up; a
      longer interval reduces how often this I/O happens.
 
 6. **What is the full-page-write overhead (benefit of a longer interval)?**

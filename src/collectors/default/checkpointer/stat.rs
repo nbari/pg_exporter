@@ -7,7 +7,7 @@ use crate::collectors::{Collected, Collector, NO_LABELS, util::resolve_server_ve
 use crate::collectors::util::{INSUFFICIENT_PRIVILEGE, UNDEFINED_TABLE};
 use anyhow::Result;
 use futures::future::BoxFuture;
-use prometheus::{IntCounterVec, Opts, Registry};
+use prometheus::{CounterVec, IntCounterVec, Opts, Registry};
 use sqlx::{PgPool, Row};
 use std::sync::{
     Arc,
@@ -33,8 +33,8 @@ pub struct StatCheckpointerCollector {
     timed: IntCounterVec,
     requested: IntCounterVec,
     buffers_written: IntCounterVec,
-    write_time: IntCounterVec,
-    sync_time: IntCounterVec,
+    write_time: CounterVec,
+    sync_time: CounterVec,
     /// Ensures the missing-privilege warning is logged at most once per process.
     denied_warned: Arc<AtomicBool>,
 }
@@ -58,6 +58,10 @@ impl StatCheckpointerCollector {
             IntCounterVec::new(Opts::new(name, help), &NO_LABELS)
                 .expect("Failed to create pg_stat_checkpointer metric")
         };
+        let seconds_counter = |name: &str, help: &str| {
+            CounterVec::new(Opts::new(name, help), &NO_LABELS)
+                .expect("Failed to create pg_stat_checkpointer metric")
+        };
 
         Self {
             timed: counter(
@@ -72,13 +76,13 @@ impl StatCheckpointerCollector {
                 "pg_stat_checkpointer_buffers_written_total",
                 "Number of buffers written during checkpoints",
             ),
-            write_time: counter(
+            write_time: seconds_counter(
                 "pg_stat_checkpointer_write_time_seconds_total",
-                "Total time spent writing buffers to disk during checkpoints, in milliseconds",
+                "Total time spent writing buffers to disk during checkpoints, in seconds",
             ),
-            sync_time: counter(
+            sync_time: seconds_counter(
                 "pg_stat_checkpointer_sync_time_seconds_total",
-                "Total time spent synchronizing buffers to disk during checkpoints, in milliseconds",
+                "Total time spent synchronizing buffers to disk during checkpoints, in seconds",
             ),
             denied_warned: Arc::new(AtomicBool::new(false)),
         }
@@ -165,8 +169,8 @@ impl Collector for StatCheckpointerCollector {
                     num_timed,
                     num_requested,
                     buffers_written,
-                    ROUND(GREATEST(write_time, 0))::bigint AS write_time_ms,
-                    ROUND(GREATEST(sync_time, 0))::bigint AS sync_time_ms
+                    (GREATEST(write_time, 0) / 1000)::double precision AS write_time_seconds,
+                    (GREATEST(sync_time, 0) / 1000)::double precision AS sync_time_seconds
                 FROM pg_stat_checkpointer
                 ",
             )
@@ -181,8 +185,9 @@ impl Collector for StatCheckpointerCollector {
             let num_timed: i64 = row.try_get("num_timed")?;
             let num_requested: i64 = row.try_get("num_requested")?;
             let buffers_written: i64 = row.try_get("buffers_written")?;
-            let write_time_ms: i64 = row.try_get("write_time_ms")?;
-            let sync_time_ms: i64 = row.try_get("sync_time_ms")?;
+            // PostgreSQL counts milliseconds; the metric names promise seconds.
+            let write_time_seconds: f64 = row.try_get("write_time_seconds")?;
+            let sync_time_seconds: f64 = row.try_get("sync_time_seconds")?;
 
             // These are absolute totals from PostgreSQL, so the child is removed and
             // re-created at the current value rather than incremented.
@@ -191,20 +196,24 @@ impl Collector for StatCheckpointerCollector {
                 (&self.timed, num_timed),
                 (&self.requested, num_requested),
                 (&self.buffers_written, buffers_written),
-                (&self.write_time, write_time_ms),
-                (&self.sync_time, sync_time_ms),
             ] {
                 metric
                     .with_label_values(&NO_LABELS)
                     .inc_by(u64::try_from(value).unwrap_or(0));
+            }
+            for (metric, seconds) in [
+                (&self.write_time, write_time_seconds),
+                (&self.sync_time, sync_time_seconds),
+            ] {
+                metric.with_label_values(&NO_LABELS).inc_by(seconds);
             }
 
             debug!(
                 num_timed,
                 num_requested,
                 buffers_written,
-                write_time_ms,
-                sync_time_ms,
+                write_time_seconds,
+                sync_time_seconds,
                 "updated checkpointer metrics"
             );
 

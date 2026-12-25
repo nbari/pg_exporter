@@ -2780,7 +2780,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Average write+sync work time per checkpoint (pg_stat_checkpointer write_time+sync_time divided by checkpoints completed). It must stay below checkpoint_timeout (yellow) — if it reaches the timeout the checkpointer cannot finish before the next checkpoint is due and is falling behind (storage bottleneck). Note: because checkpoint_completion_target defaults to 0.9, Postgres paces a timed checkpoint's writes over ~90% of the interval, so on a busy system it is normal for this to sit near ~0.9 x checkpoint_timeout; the red flag is crossing the timeout, not merely being high. This also excludes the log 'total=' value's interpretation. Requires PostgreSQL 17+.",
+      "description": "Average write+sync work time per checkpoint (pg_stat_checkpointer write_time+sync_time divided by checkpoints completed, over the last hour). It must stay below checkpoint_timeout (yellow) — if it reaches the timeout the checkpointer cannot finish before the next checkpoint is due and is falling behind (storage bottleneck). Note: because checkpoint_completion_target defaults to 0.9, Postgres paces a timed checkpoint's writes over ~90% of the interval, so on a busy system it is normal for this to sit near ~0.9 x checkpoint_timeout; the red flag is crossing the timeout, not merely being high. This also excludes the log 'total=' value's interpretation. Requires PostgreSQL 17+.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2894,7 +2894,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "( rate(pg_stat_checkpointer_write_time_seconds_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval]) + rate(pg_stat_checkpointer_sync_time_seconds_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval]) ) / clamp_min( rate(pg_stat_checkpointer_timed_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval]) + rate(pg_stat_checkpointer_requested_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval]), 1) / 1000",
+          "expr": "( rate(pg_stat_checkpointer_write_time_seconds_total{job=\"$job\", instance=\"$instance\"}[1h]) + rate(pg_stat_checkpointer_sync_time_seconds_total{job=\"$job\", instance=\"$instance\"}[1h]) ) / ( ( rate(pg_stat_checkpointer_timed_total{job=\"$job\", instance=\"$instance\"}[1h]) + rate(pg_stat_checkpointer_requested_total{job=\"$job\", instance=\"$instance\"}[1h]) ) > 0 )",
           "legendFormat": "avg write+sync per checkpoint",
           "refId": "A"
         },
@@ -3996,7 +3996,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "pg_vacuum_database_freeze_age_pct_of_max{job=\"$job\", instance=\"$instance\", datname=~\"$database\"}",
+          "expr": "pg_vacuum_database_freeze_age_pct_of_max{job=\"$job\", instance=\"$instance\", datname=~\"$database|template[01]\"}",
           "legendFormat": "{{datname}}",
           "refId": "A"
         }

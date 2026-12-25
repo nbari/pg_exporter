@@ -370,6 +370,64 @@ async fn test_checkpointer_collector_timing_metrics() -> Result<()> {
     Ok(())
 }
 
+/// `PostgreSQL` counts milliseconds and the metric names say seconds. The counters only
+/// grow, so a reading before and one after the collection bracket the exported value.
+#[tokio::test]
+async fn test_checkpointer_collector_times_are_in_seconds() -> Result<()> {
+    let pool = common::create_test_pool().await?;
+    if server_version_num(&pool).await? < MIN_PG_STAT_CHECKPOINTER_VERSION {
+        pool.close().await;
+        return Ok(());
+    }
+    let times = "SELECT write_time, sync_time FROM pg_stat_checkpointer";
+    // Something to write, so that the times are not zero on a new server.
+    sqlx::query("SELECT pg_logical_emit_message(true, 'pg_exporter_test', 'x')")
+        .execute(&pool)
+        .await?;
+    sqlx::query("CHECKPOINT").execute(&pool).await?;
+
+    let registry = Registry::new();
+    let collector = CheckpointerCollector::new();
+    collector.register_metrics(&registry)?;
+
+    let before: (f64, f64) = sqlx::query_as(times).fetch_one(&pool).await?;
+    collector.collect(&pool).await?;
+    let after: (f64, f64) = sqlx::query_as(times).fetch_one(&pool).await?;
+    pool.close().await;
+    assert!(
+        after.0 + after.1 > 0.0,
+        "the server never spent time on a checkpoint"
+    );
+
+    let families = registry.gather();
+    for (name, before_ms, after_ms) in [
+        (
+            "pg_stat_checkpointer_write_time_seconds_total",
+            before.0,
+            after.0,
+        ),
+        (
+            "pg_stat_checkpointer_sync_time_seconds_total",
+            before.1,
+            after.1,
+        ),
+    ] {
+        let exported = families
+            .iter()
+            .find(|family| family.name() == name)
+            .and_then(|family| family.get_metric().first())
+            .map_or_else(
+                || panic!("{name} should exist"),
+                |metric| metric.get_counter().value(),
+            );
+        assert!(
+            exported >= before_ms / 1000.0 - 1e-9 && exported <= after_ms / 1000.0 + 1e-9,
+            "{name} is {exported}, PostgreSQL counted {before_ms} to {after_ms} ms"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_checkpointer_collector_handles_database_restart() -> Result<()> {
     let pool = common::create_test_pool().await?;
