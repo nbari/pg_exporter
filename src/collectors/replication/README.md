@@ -31,15 +31,16 @@ Compatible with `postgres_exporter` pg_replication namespace:
 - `pg_replication_last_replay_seconds` - Age of last transaction replay in seconds; no
   series on a standby that has not replayed a transaction yet
 
-### pg_stat_replication (primary servers)
+### pg_stat_replication (servers with standbys: a primary, or the upstream of a cascade)
 
 Labels: `application_name`, `client_addr`, `state`, `slot_name` (empty without a slot) and
 `pid` of the WAL sender. The `pid` keeps standbys with the same name and address apart, and
 changes when a standby reconnects; aggregate it away in long-range queries, for example
 `max without (pid) (...)`. `pg_stat_replication_slots` has only `application_name` and `state`.
 
-- `pg_stat_replication_pg_current_wal_lsn_bytes` - Current WAL LSN on primary in bytes
-- `pg_stat_replication_pg_wal_lsn_diff` - Lag in bytes between primary WAL LSN and replica replay LSN.
+- `pg_stat_replication_pg_current_wal_lsn_bytes` - WAL position of the scraped server in bytes: the
+  current one on a primary, the last WAL received or replayed on a standby
+- `pg_stat_replication_pg_wal_lsn_diff` - Lag in bytes between that position and the replica's replay LSN.
   No series when `replay_lsn` is unknown: for a client that does not replay, such as
   `pg_receivewal` or a base backup, and when the exporter role lacks `pg_monitor`
 - `pg_stat_replication_reply_time` - Time since last reply from replica in seconds; no series

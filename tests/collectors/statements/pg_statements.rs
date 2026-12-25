@@ -986,14 +986,67 @@ async fn test_pg_statements_exports_top_temp_writers_outside_time_top_n() -> Res
         "a statement writing temporary blocks must be exported even with --statements.top-n=1"
     );
 
-    // top_n = 1 means at most one series per ranking, so at most two in total.
+    // top_n = 1 means at most one series per ranking, so at most five in total.
     assert!(
-        temp_written.get_metric().len() <= 2,
-        "expected at most 2 * top_n series, got {}",
+        temp_written.get_metric().len() <= 5,
+        "expected at most 5 * top_n series, got {}",
         temp_written.get_metric().len()
     );
 
     test_db.cleanup().await?;
+    Ok(())
+}
+
+/// The dashboard ranks statements by calls, mean time and WAL as well, so the leader of each
+/// has to be exported. `pg_stat_statements` covers the whole server and other tests use it
+/// at the same time: the leaders are read before and after, and must not have changed.
+#[tokio::test]
+async fn test_pg_statements_exports_the_leader_of_every_ranking() -> Result<()> {
+    let Some(test_db) = setup_pg_statements_test_db().await? else {
+        return Ok(());
+    };
+    let pool = test_db.pool();
+    for _ in 0..3000 {
+        sqlx::query("SELECT 1 AS frequent_and_cheap")
+            .execute(pool)
+            .await?;
+    }
+
+    let leaders = "WITH s AS (
+            SELECT s.* FROM pg_stat_statements(false) s
+            NATURAL JOIN (VALUES (true)) AS top_level_only(toplevel)
+            JOIN pg_database d ON d.oid = s.dbid
+            WHERE s.queryid IS NOT NULL AND s.total_exec_time > 0
+              AND d.datname NOT IN ('template0', 'template1')
+        )
+        SELECT ARRAY[
+            (SELECT queryid::text FROM s ORDER BY calls DESC LIMIT 1),
+            (SELECT queryid::text FROM s ORDER BY mean_exec_time DESC LIMIT 1),
+            (SELECT queryid::text FROM s ORDER BY wal_bytes DESC LIMIT 1)
+        ]";
+    let mut last = None;
+    for _ in 0..20 {
+        let collector = PgStatementsCollector::with_config(1, None);
+        let registry = Registry::new();
+        collector.register_metrics(&registry)?;
+
+        let before: Vec<String> = sqlx::query_scalar(leaders).fetch_one(pool).await?;
+        collector.collect(pool).await?;
+        let after: Vec<String> = sqlx::query_scalar(leaders).fetch_one(pool).await?;
+        if before == after {
+            last = Some((before, exported_queryids(&registry)));
+            break;
+        }
+    }
+    test_db.cleanup().await?;
+
+    let (leaders, exported) = last.context("the leaders never stayed the same")?;
+    for leader in &leaders {
+        assert!(
+            exported.contains(leader),
+            "one of the leaders by calls, mean time and WAL {leaders:?} is missing in {exported:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1022,7 +1075,7 @@ fn exported_queryids(registry: &Registry) -> Vec<String> {
 /// `track = all` a statement run both directly and from inside a function has two
 /// entries sharing `(userid, dbid, queryid)`. The exported label set has no `toplevel`
 /// component, so both would collapse onto one series and one would silently overwrite
-/// the other — and each duplicate would also consume a slot of the `2 * top_n` budget.
+/// the other — and each duplicate would also consume a slot of the `5 * top_n` budget.
 /// The scrape query therefore restricts itself to top-level entries.
 #[tokio::test]
 async fn test_pg_statements_excludes_nested_statements() -> Result<()> {

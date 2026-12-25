@@ -17,10 +17,10 @@ pub fn add_collector_option_args(cmd: Command) -> Command {
             .help("Number of pg_stat_statements rows to expose per ranking")
             .long_help(
                 "Number of pg_stat_statements rows to expose per ranking.\n\n\
-                 Statements are selected twice: the top N by total execution time and the top N \
-                 by temporary blocks written, then deduplicated. A statement that spills \
+                 Statements are selected five times: the top N by total execution time, temporary \
+                 blocks written, calls, mean execution time and WAL bytes, then deduplicated. A statement that spills \
                  gigabytes of temporary files is therefore exported even when it is not among \
-                 the slowest ones. At most 2N series are exported per metric.\n\
+                 the slowest ones. At most 5N series are exported per metric.\n\
                  Lower values reduce cardinality and scrape cost; higher values provide more query coverage.\n\n\
                  Examples:\n\
                    --statements.top-n 10\n\

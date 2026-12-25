@@ -14048,7 +14048,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "description": "Temporary bytes written per statement, derived from pg_stat_statements_temp_blks_written_total x pg_settings_block_size_bytes. The statements collector deliberately selects the union of the top N by execution time and the top N by temp blocks written, so a query that spills heavily but is not among the slowest still shows up here. Requires --collector.statements.",
+          "description": "Temporary bytes written per statement, derived from pg_stat_statements_temp_blks_written_total x pg_settings_block_size_bytes. The statements collector deliberately selects the top N by temp blocks written next to those by execution time, calls, mean time and WAL, so a query that spills heavily but is not among the slowest still shows up here. Requires --collector.statements.",
           "fieldConfig": {
             "defaults": {
               "color": {

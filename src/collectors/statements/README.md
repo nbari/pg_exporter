@@ -47,7 +47,9 @@ Enable the collector:
 pg_exporter --dsn postgresql:///postgres?user=postgres_exporter --collector.statements
 ```
 
-By default, it tracks the **top 25 queries** by total execution time.
+By default, it tracks the **top 25 queries** in each of five rankings: total execution time,
+temporary blocks written, calls, mean execution time and WAL. That is at most 125 series per
+metric; see [Statement Selection and Cardinality](#statement-selection-and-cardinality).
 
 Configure the number of queries to track:
 
@@ -321,20 +323,24 @@ the Prometheus server.
 
 ### Statement Selection and Cardinality
 
-The collector exports the **deduplicated union** of two rankings:
+The collector exports the **deduplicated union** of five rankings:
 
-1. the top N by `total_exec_time`, and
+1. the top N by `total_exec_time`,
 2. the top N by `temp_blks_written`,
+3. the top N by `calls`,
+4. the top N by `mean_exec_time`, and
+5. the top N by `wal_bytes`,
 
 where N is `--statements.top-n` (default `25`).
 
 The second ranking exists because a query can write gigabytes of temporary files
 without being one of the slowest statements. Ranking by execution time alone made
 such a query disappear from the temp metrics entirely, which is exactly the
-statement you need during a temp-disk incident.
+statement you need during a temp-disk incident. The other three do the same for a cheap
+statement that runs very often, a slow one that runs rarely, and one that writes much WAL.
 
-**Maximum series count: `2 x --statements.top-n` per metric.** A statement present
-in both rankings is exported once, so the real count is usually well below the
+**Maximum series count: `5 x --statements.top-n` per metric.** A statement present
+in several rankings is exported once, so the real count is usually well below the
 maximum.
 
 - Long-running infrequent queries appear via the execution-time ranking
@@ -350,7 +356,7 @@ function or procedure gets **two** entries that share `(userid, dbid, queryid)` 
 different counters. The exported label set — `{queryid, datname, usename, query_short}` —
 has no `toplevel` component, so both entries would collapse onto a single Prometheus
 series where one silently overwrites the other, and each duplicate would also consume a
-slot of the `2 x top-n` budget.
+slot of the `5 x top-n` budget.
 
 The scrape query therefore selects only `toplevel` entries. The trade-off: under
 `track = all` a statement that is *only* ever called from inside a function is no longer

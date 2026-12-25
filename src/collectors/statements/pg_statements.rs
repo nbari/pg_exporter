@@ -102,6 +102,9 @@ pub struct PgStatementsCollector {
     /// that self-exclusion does not depend on some other component having initialised
     /// that global first.
     query_id_state: Arc<AtomicU8>,
+
+    /// Ensures the warning about hidden statements of other roles is logged only once.
+    hidden_statements_warned: Arc<AtomicBool>,
 }
 
 /// Cached query texts and self-identification state.
@@ -318,6 +321,7 @@ impl PgStatementsCollector {
             work_mem_refusal_warned: Arc::new(AtomicBool::new(false)),
             extension_state: Arc::new(Mutex::new(ExtensionState::Unknown)),
             query_id_state: Arc::new(AtomicU8::new(query_id_support::UNKNOWN)),
+            hidden_statements_warned: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -427,10 +431,26 @@ impl PgStatementsCollector {
                 SELECT * FROM stats WHERE temp_blks_written > 0
                 ORDER BY temp_blks_written DESC LIMIT $2
             ),
+            top_by_calls AS (
+                SELECT * FROM stats ORDER BY calls DESC LIMIT $2
+            ),
+            top_by_mean AS (
+                SELECT * FROM stats ORDER BY mean_exec_time_sec DESC LIMIT $2
+            ),
+            top_by_wal AS (
+                SELECT * FROM stats WHERE wal_bytes > 0
+                ORDER BY wal_bytes DESC LIMIT $2
+            ),
             selected AS (
                 SELECT * FROM top_by_time
                 UNION
                 SELECT * FROM top_by_temp
+                UNION
+                SELECT * FROM top_by_calls
+                UNION
+                SELECT * FROM top_by_mean
+                UNION
+                SELECT * FROM top_by_wal
             )
             SELECT
                 sel.queryid,
@@ -452,7 +472,8 @@ impl PgStatementsCollector {
                 sel.local_blks_written,
                 sel.temp_blks_read,
                 sel.temp_blks_written,
-                sel.wal_bytes
+                sel.wal_bytes,
+                pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS sees_all_statements
             FROM selected sel
             LEFT JOIN pg_roles r ON r.oid = sel.userid
             "
@@ -503,6 +524,23 @@ impl PgStatementsCollector {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+
+    /// Warns once when the rankings can only cover the exporter role's own statements:
+    /// without `pg_read_all_stats` the others have no `queryid`. The scrape query answers it
+    /// along the way, because a statement of its own would show up in the metrics.
+    fn warn_about_hidden_statements(&self, rows: &[PgRow]) -> Result<()> {
+        if let Some(row) = rows.first()
+            && !row.try_get::<bool, _>("sees_all_statements")?
+            && !self.hidden_statements_warned.swap(true, Ordering::Relaxed)
+        {
+            warn!(
+                "the exporter role cannot see the statements of other roles; the \
+                 pg_stat_statements metrics only cover its own \
+                 (GRANT pg_monitor TO <exporter role>)"
+            );
+        }
+        Ok(())
     }
 
     /// `queryid`s of this collector's own statements, excluded from the scrape query.
@@ -1086,6 +1124,8 @@ impl Collector for PgStatementsCollector {
                 let Some(rows) = self.read_statements(pool).await? else {
                     return Ok(Collected::Skipped);
                 };
+
+                self.warn_about_hidden_statements(&rows)?;
 
                 // A row without a readable queryid cannot be labelled or cached, so it is
                 // dropped rather than collapsed onto a shared placeholder series.

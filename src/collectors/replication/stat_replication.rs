@@ -47,7 +47,7 @@ impl StatReplicationCollector {
         let current_wal_lsn_bytes = GaugeVec::new(
             Opts::new(
                 "pg_stat_replication_pg_current_wal_lsn_bytes",
-                "Current WAL LSN on primary in bytes",
+                "Current WAL position of the scraped server in bytes; on a standby, what it received or replayed",
             ),
             labels,
         )
@@ -56,7 +56,7 @@ impl StatReplicationCollector {
         let wal_lsn_diff = GaugeVec::new(
             Opts::new(
                 "pg_stat_replication_pg_wal_lsn_diff",
-                "Lag in bytes between primary WAL LSN and replica replay LSN",
+                "Lag in bytes between the WAL position of the scraped server and the replay LSN of the replica",
             ),
             labels,
         )
