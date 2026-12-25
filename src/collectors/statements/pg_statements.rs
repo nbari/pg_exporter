@@ -368,7 +368,7 @@ impl PgStatementsCollector {
     /// with the same `(userid, dbid, queryid)` and different counters. Both would survive
     /// the `UNION`, then collapse onto one `{queryid, datname, usename, query_short}`
     /// label set, so one silently overwrites the other, and each duplicate would also
-    /// consume a slot of the `2 * top_n` budget. The cost is that under `track = all` a
+    /// consume a slot of the `5 * top_n` budget. The cost is that under `track = all` a
     /// statement *only* ever called from inside a function is not exported. Under the
     /// default `track = top` nothing changes, because nested statements are never
     /// recorded in the first place.

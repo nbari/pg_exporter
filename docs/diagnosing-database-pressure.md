@@ -518,7 +518,7 @@ Requires `--collector.slru` (PostgreSQL 13+; older servers are a graceful no-op)
 
 ## 8. Session churn, checksum failures, and logical slot spill
 
-These three signals come "for free" once the relevant collector is enabled and are worth
+These signals come "for free" once the relevant collector is enabled and are worth
 watching as always-on canaries.
 
 **Session churn** (`database` collector, PostgreSQL 14+) turns `pg_stat_database` session
@@ -558,10 +558,26 @@ sustained spill hurts replication throughput:
 rate(pg_stat_replication_slots_spill_bytes_total{job="$job", instance="$instance"}[5m])
 ```
 
+**Lost and abandoned replication slots** (`replication` collector): the consumer of a `lost`
+slot cannot resume, and a standby may have to be rebuilt. `unreserved` is the last warning
+before that, and can be too short for a scrape to see:
+
+```promql
+pg_replication_slots_wal_status{job="$job", instance="$instance", wal_status=~"unreserved|lost"} == 1
+```
+
+`max_slot_wal_keep_size` is unlimited by default. A slot that nobody uses is then never lost;
+it keeps WAL until the disk is full. Alert on the retained WAL as well, with a limit that
+suits the disk (here 50 GiB):
+
+```promql
+pg_replication_slots_pg_wal_lsn_diff{job="$job", instance="$instance"} > 50 * 1024^3
+```
+
 Session-churn panels appear in the Grafana **Connection Analysis & Idle Age** row and the
 data-checksum panels (status, failures over time, last-failure age) in the **Critical Alerts**
-row, immediately after **Active vs Idle Connections**; slot spill appears in
-the **Replication** row. Requires `--collector.database` and `--collector.replication`
+row, immediately after **Active vs Idle Connections**; slot spill, slot status and
+retained WAL appear in the **Replication** row. Requires `--collector.database` and `--collector.replication`
 respectively.
 
 ---

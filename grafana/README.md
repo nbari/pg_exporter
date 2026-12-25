@@ -158,6 +158,7 @@ topk(10,
 ### 🧹 Vacuum & Maintenance
 - **Vacuum Progress**: Real-time vacuum operation tracking
 - **Heap Blocks Vacuumed**: Vacuum work completed
+- **Database Freeze Age (% of Max)** and **Database Multixact Age (% of Max)**: wraparound risk of transaction IDs and of multixact IDs, which wrap around independently
 
 ### 🚧 Vacuum Horizon Blockers & Progress
 **Enable with**: `--collector.vacuum`
