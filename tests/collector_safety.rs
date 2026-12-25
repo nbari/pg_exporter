@@ -538,7 +538,7 @@ fn process_group_locks_the_cpu_baseline_before_sampling() -> Result<()> {
         .find("self.prev_cpu.try_lock()")
         .ok_or_else(|| anyhow!("collect_stats_with must take prev_cpu with try_lock"))?;
     let sample_at = body
-        .find("let samples = sample();")
+        .find("let samples = match sample() {")
         .ok_or_else(|| anyhow!("collect_stats_with no longer samples through its closure"))?;
 
     if lock_at > sample_at {

@@ -147,8 +147,13 @@ fn to_i64(value: u64) -> i64 {
 /// One sampled process: its PID, cumulative CPU seconds, and memory bytes.
 struct ProcSample {
     pid: u32,
-    cpu_seconds: f64,
-    mem_bytes: u64,
+    /// When the process started, in the unit of the platform. Tells a process apart from an
+    /// earlier one with the same PID. `None` when it could not be read.
+    started: Option<u64>,
+    /// `None` when the process is there but its CPU time could not be read.
+    cpu_seconds: Option<f64>,
+    /// `None` when the process is there but its memory could not be read.
+    mem_bytes: Option<u64>,
 }
 
 /// Parses the summed `utime + stime` clock ticks from a `/proc/<pid>/stat` line.
@@ -165,6 +170,23 @@ fn parse_stat_cpu_ticks(stat: &str) -> Option<u64> {
     let utime = fields.get(11)?.parse::<u64>().ok()?;
     let stime = fields.get(12)?.parse::<u64>().ok()?;
     Some(utime.saturating_add(stime))
+}
+
+/// Parses the start time (field 22, clock ticks since boot) from a `/proc/<pid>/stat` line.
+#[cfg(target_os = "linux")]
+fn parse_stat_start_ticks(stat: &str) -> Option<u64> {
+    let rparen = stat.rfind(')')?;
+    stat.get(rparen + 1..)?.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// CPU accounting of the group between two samples.
+#[derive(Debug, Default)]
+struct CpuState {
+    /// Start time and last cumulative CPU seconds of every live process, by PID.
+    baselines: HashMap<u32, (Option<u64>, f64)>,
+    /// What the counter stands for. Kept here because the series is removed while a sample is
+    /// incomplete, and has to come back with its value.
+    total: f64,
 }
 
 /// Extracts the `Pss:` value (in kB) from a `/proc/<pid>/smaps_rollup` dump.
@@ -235,7 +257,7 @@ fn read_private_bytes(pid: u32, page_size: u64) -> Option<u64> {
 /// page-table walk of issue #35. Taking them as arguments also makes the dispatch testable
 /// without reading a live process, whose footprint moves between reads.
 #[cfg(target_os = "linux")]
-fn select_memory_source<P, R>(source: ProcessMemorySource, pss: P, statm: R) -> u64
+fn select_memory_source<P, R>(source: ProcessMemorySource, pss: P, statm: R) -> Option<u64>
 where
     P: FnOnce() -> Option<u64>,
     R: FnOnce() -> Option<u64>,
@@ -246,12 +268,11 @@ where
         // reporting nothing.
         ProcessMemorySource::Pss => pss().or_else(statm),
     }
-    .unwrap_or(0)
 }
 
 /// Reads the memory figure for one PID from the configured source.
 #[cfg(target_os = "linux")]
-fn read_memory_bytes(pid: u32, page_size: u64, source: ProcessMemorySource) -> u64 {
+fn read_memory_bytes(pid: u32, page_size: u64, source: ProcessMemorySource) -> Option<u64> {
     select_memory_source(
         source,
         || read_pss_bytes(pid),
@@ -263,17 +284,17 @@ fn read_memory_bytes(pid: u32, page_size: u64, source: ProcessMemorySource) -> u
 ///
 /// Blocking, synchronous I/O: callers must run this on the blocking pool via
 /// `blocking::offload`, never inline on a runtime worker (issue #35).
+///
+/// A process that exits during the walk is left out. Fails when `/proc` cannot be listed:
+/// an empty list would read as "no process is running".
 #[cfg(target_os = "linux")]
-fn sample_processes(prefix: &str, source: ProcessMemorySource) -> Vec<ProcSample> {
+fn sample_processes(prefix: &str, source: ProcessMemorySource) -> std::io::Result<Vec<ProcSample>> {
     let hz = clk_tck();
     let bytes_per_page = page_size();
     let mut out = Vec::new();
 
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return out;
-    };
-
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
         let file_name = entry.file_name();
         let Some(pid) = file_name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
             continue;
@@ -286,23 +307,34 @@ fn sample_processes(prefix: &str, source: ProcessMemorySource) -> Vec<ProcSample
             continue;
         }
 
-        let cpu_seconds = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| parse_stat_cpu_ticks(&stat))
-            .map_or(0.0, |ticks| ticks_to_seconds(ticks, hz));
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+        let started = stat.as_deref().and_then(parse_stat_start_ticks);
+        let cpu_seconds = stat
+            .as_deref()
+            .and_then(parse_stat_cpu_ticks)
+            .map(|ticks| ticks_to_seconds(ticks, hz));
 
         let mem_bytes = read_memory_bytes(pid, bytes_per_page, source);
 
-        out.push(ProcSample { pid, cpu_seconds, mem_bytes });
+        if (cpu_seconds.is_none() || mem_bytes.is_none())
+            && !std::path::Path::new(&format!("/proc/{pid}")).exists()
+        {
+            continue;
+        }
+
+        out.push(ProcSample { pid, started, cpu_seconds, mem_bytes });
     }
 
-    out
+    Ok(out)
 }
 
 /// Samples every `postgres*` process on FreeBSD via `sysinfo`. There is no cheap
 /// PSS, so memory is RSS (`Process::memory`), which over-counts shared memory.
 #[cfg(target_os = "freebsd")]
-fn sample_processes(system: &Mutex<LazySystem>, prefix: &str) -> Vec<ProcSample> {
+fn sample_processes(
+    system: &Mutex<LazySystem>,
+    prefix: &str,
+) -> std::io::Result<Vec<ProcSample>> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
 
     let mut guard = match system.lock() {
@@ -312,16 +344,20 @@ fn sample_processes(system: &Mutex<LazySystem>, prefix: &str) -> Vec<ProcSample>
             poisoned.into_inner()
         }
     };
-    // Without a handle no process can be sampled; the group is reported as empty.
+    // Without a handle no process can be sampled, which is not the same as an empty group.
     let Some(system) = guard.get("system.process") else {
-        return Vec::new();
+        return Err(std::io::Error::other("no handle to list the processes"));
     };
 
-    system.refresh_processes_specifics(
+    let refreshed = system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing().with_memory().with_cpu(),
     );
+    // There is always a process, this one. `sysinfo` reports a failure as none at all.
+    if refreshed == 0 {
+        return Err(std::io::Error::other("the processes could not be listed"));
+    }
 
     let mut out = Vec::new();
     for (pid, process) in system.processes() {
@@ -331,13 +367,14 @@ fn sample_processes(system: &Mutex<LazySystem>, prefix: &str) -> Vec<ProcSample>
         }
         out.push(ProcSample {
             pid: pid.as_u32(),
+            started: Some(process.start_time()),
             // accumulated_cpu_time() is in CPU-milliseconds.
-            cpu_seconds: ticks_to_seconds(process.accumulated_cpu_time(), 1000.0),
-            mem_bytes: process.memory(),
+            cpu_seconds: Some(ticks_to_seconds(process.accumulated_cpu_time(), 1000.0)),
+            mem_bytes: Some(process.memory()),
         });
     }
 
-    out
+    Ok(out)
 }
 
 /// Aggregate host CPU and memory for the `postgres` process group.
@@ -367,7 +404,7 @@ pub struct ProcessGroupCollector {
     /// normal scrape-driven overlap; `try_lock` makes direct or future internal callers
     /// skip safely rather than interleave baselines. See
     /// [`ProcessGroupCollector::collect_stats_with`].
-    prev_cpu: Arc<Mutex<HashMap<u32, f64>>>,
+    prev_cpu: Arc<Mutex<CpuState>>,
     /// Caps blocking process walks at one submitted task across overlapping scrapes.
     sample_slot: Arc<tokio::sync::Mutex<()>>,
     /// Persistent `sysinfo` state for FreeBSD sampling (unused on Linux, which
@@ -442,7 +479,7 @@ impl ProcessGroupCollector {
             memory_bytes,
             proc_count,
             memory_source,
-            prev_cpu: Arc::new(Mutex::new(HashMap::new())),
+            prev_cpu: Arc::new(Mutex::new(CpuState::default())),
             sample_slot: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(target_os = "freebsd")]
             system: Arc::new(Mutex::new(LazySystem::new())),
@@ -456,7 +493,7 @@ impl ProcessGroupCollector {
         #[cfg(target_os = "freebsd")]
         self.collect_stats_with(|| sample_processes(&self.system, GROUP));
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        self.collect_stats_with(Vec::new);
+        self.collect_stats_with(|| Ok(Vec::new()));
     }
 
     /// Samples via `sample` and publishes the per-PID CPU deltas and gauges, or skips
@@ -478,7 +515,10 @@ impl ProcessGroupCollector {
     /// callers: a collection that finds a sample already in flight skips instead of queueing
     /// behind it. The in-flight pass eventually publishes a newer sample than the skipped
     /// pass could have produced.
-    fn collect_stats_with(&self, sample: impl FnOnce() -> Vec<ProcSample>) {
+    ///
+    /// What could not be read is not published: no count and no memory when the processes
+    /// could not be listed, and no memory or CPU time when one of them is missing in the total.
+    fn collect_stats_with(&self, sample: impl FnOnce() -> std::io::Result<Vec<ProcSample>>) {
         if !SUPPORTED {
             if !self.unsupported_warned.swap(true, Ordering::Relaxed) {
                 warn!(
@@ -501,36 +541,69 @@ impl ProcessGroupCollector {
             }
         };
 
-        let samples = sample();
+        let samples = match sample() {
+            Ok(samples) => samples,
+            Err(error) => {
+                warn!(%error, "could not list the processes; no process-group count or memory");
+                self.cpu_seconds.reset();
+                self.memory_bytes.reset();
+                self.proc_count.reset();
+                return;
+            }
+        };
 
-        let mut delta_total = 0.0_f64;
-        let mut mem_total = 0_u64;
-        let mut current = HashMap::with_capacity(samples.len());
+        let mut mem_total = Some(0_u64);
+        let mut cpu_complete = true;
+        let mut baselines = HashMap::with_capacity(samples.len());
 
         for sample in &samples {
-            // Only positive deltas count: a missing PID (exited) simply stops
-            // contributing, and a reused PID with a lower total is treated as a
-            // reset (new baseline), so the group counter never decreases.
-            if let Some(&previous) = prev.get(&sample.pid)
-                && sample.cpu_seconds >= previous
-            {
-                delta_total += sample.cpu_seconds - previous;
+            // The baseline of an earlier process with the same PID does not count. A process
+            // without a baseline adds nothing yet, and the total never decreases.
+            let previous = prev.baselines.get(&sample.pid).copied();
+            if let Some(cpu_seconds) = sample.cpu_seconds {
+                if let Some((started, baseline)) = previous
+                    && started == sample.started
+                    && cpu_seconds >= baseline
+                {
+                    prev.total += cpu_seconds - baseline;
+                }
+                baselines.insert(sample.pid, (sample.started, cpu_seconds));
+            } else {
+                // Unknown, not 0: that would be a reset, and the next reading would add
+                // everything the process ever used.
+                cpu_complete = false;
+                if let Some(previous) = previous {
+                    baselines.insert(sample.pid, previous);
+                }
             }
-            mem_total = mem_total.saturating_add(sample.mem_bytes);
-            current.insert(sample.pid, sample.cpu_seconds);
+            mem_total = mem_total
+                .zip(sample.mem_bytes)
+                .map(|(total, bytes)| total.saturating_add(bytes));
         }
 
         let count = i64::try_from(samples.len()).unwrap_or(i64::MAX);
-        *prev = current;
+        prev.baselines = baselines;
 
-        if delta_total > 0.0 {
-            self.cpu_seconds.with_label_values(&[GROUP]).inc_by(delta_total);
+        // A counter that stands still reads as "no CPU used", so an incomplete one is removed.
+        // It comes back with its total, and the rate over the gap is right again.
+        if cpu_complete {
+            let counter = self.cpu_seconds.with_label_values(&[GROUP]);
+            let missing = prev.total - counter.get();
+            if missing > 0.0 {
+                counter.inc_by(missing);
+            }
+        } else {
+            self.cpu_seconds.reset();
         }
-        self.memory_bytes.with_label_values(&[GROUP]).set(to_i64(mem_total));
+        if let Some(mem_total) = mem_total {
+            self.memory_bytes.with_label_values(&[GROUP]).set(to_i64(mem_total));
+        } else {
+            self.memory_bytes.reset();
+        }
         self.proc_count.with_label_values(&[GROUP]).set(count);
         drop(prev);
 
-        debug!(count, mem_bytes = mem_total, "updated postgres process-group metrics");
+        debug!(count, mem_bytes = ?mem_total, "updated postgres process-group metrics");
     }
 }
 
@@ -713,11 +786,12 @@ mod tests {
                     }
                     _ => 18.0,
                 };
-                vec![ProcSample {
+                Ok(vec![ProcSample {
                     pid: 1,
-                    cpu_seconds: cpu,
-                    mem_bytes: 0,
-                }]
+                    started: Some(1),
+                    cpu_seconds: Some(cpu),
+                    mem_bytes: Some(0),
+                }])
             })
         };
 
@@ -765,6 +839,68 @@ mod tests {
             (total - 8.0).abs() < f64::EPSILON,
             "overlapping collections mis-counted the CPU interval: got {total}, want 8.0"
         );
+    }
+
+    /// A read that fails must not count as 0: not in the memory total, not as a CPU baseline,
+    /// and not as "no process is running" or "no CPU used".
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreadable_processes_are_unknown_and_not_zero() {
+        // How many series of CPU, memory and count there are.
+        fn series(collector: &ProcessGroupCollector) -> [usize; 3] {
+            use prometheus::core::Collector as _;
+            let count = |families: Vec<prometheus::proto::MetricFamily>| {
+                families.iter().map(|family| family.get_metric().len()).sum()
+            };
+            [
+                count(collector.cpu_seconds.collect()),
+                count(collector.memory_bytes.collect()),
+                count(collector.proc_count.collect()),
+            ]
+        }
+        let process = |started, cpu_seconds, mem_bytes| {
+            Ok(vec![
+                ProcSample { pid: 1, started, cpu_seconds, mem_bytes },
+                ProcSample { pid: 2, started: Some(1), cpu_seconds: Some(1.0), mem_bytes: Some(10) },
+            ])
+        };
+        let collector = ProcessGroupCollector::new();
+        let cpu_is = |expected: f64| {
+            let cpu = collector.cpu_seconds.with_label_values(&[GROUP]).get();
+            assert!((cpu - expected).abs() < 1e-9, "expected {expected} s, counted {cpu}");
+        };
+
+        collector.collect_stats_with(|| process(Some(1), Some(100.0), Some(5)));
+        assert_eq!(collector.memory_bytes.with_label_values(&[GROUP]).get(), 15);
+        cpu_is(0.0);
+
+        collector.collect_stats_with(|| process(None, None, None));
+        assert_eq!(series(&collector), [0, 0, 1], "the totals are incomplete");
+        assert_eq!(collector.proc_count.with_label_values(&[GROUP]).get(), 2);
+
+        collector.collect_stats_with(|| process(Some(1), Some(103.0), Some(5)));
+        cpu_is(3.0);
+
+        collector.collect_stats_with(|| Err(std::io::Error::other("no /proc")));
+        assert_eq!(series(&collector), [0, 0, 0]);
+
+        collector.collect_stats_with(|| process(Some(1), Some(104.0), Some(5)));
+        cpu_is(4.0);
+
+        // Another process got the PID. What it used before it was first seen is not known to
+        // belong to this interval, and has nothing to do with the old process.
+        collector.collect_stats_with(|| process(Some(7), Some(500.0), Some(5)));
+        cpu_is(4.0);
+        collector.collect_stats_with(|| process(Some(7), Some(501.0), Some(5)));
+        cpu_is(5.0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parse_stat_start_ticks_reads_field_22() {
+        let stat = "1234 (pg pool) S 1 1 1 0 -1 0 0 0 0 0 100 50 0 0 20 0 1 0 98765 0";
+        assert_eq!(parse_stat_start_ticks(stat), Some(98765));
+        assert_eq!(parse_stat_start_ticks("1234 (postgres) S 1 1"), None);
     }
 
     #[cfg(target_os = "linux")]
@@ -870,7 +1006,7 @@ mod tests {
             || Some(4096),
         );
 
-        assert_eq!(bytes, 4096, "rss mode must report the statm reader's value");
+        assert_eq!(bytes, Some(4096), "rss mode must report the statm reader's value");
         assert_eq!(
             pss_calls.get(),
             0,
@@ -884,7 +1020,7 @@ mod tests {
     fn pss_mode_reads_pss_and_falls_back_to_statm_when_it_is_unreadable() {
         assert_eq!(
             select_memory_source(ProcessMemorySource::Pss, || Some(999), || Some(4096)),
-            999,
+            Some(999),
             "pss mode must report the smaps_rollup reader's value, or \
              --system.process-memory=pss silently does nothing"
         );
@@ -893,13 +1029,13 @@ mod tests {
         // statm read rather than dropping the process from the total.
         assert_eq!(
             select_memory_source(ProcessMemorySource::Pss, || None, || Some(4096)),
-            4096,
+            Some(4096),
             "pss mode must fall back to statm when smaps_rollup is unreadable"
         );
 
-        // Neither readable (exited mid-walk): contribute nothing rather than panic.
+        // Neither readable: unknown, not 0.
         for source in [ProcessMemorySource::Rss, ProcessMemorySource::Pss] {
-            assert_eq!(select_memory_source(source, || None, || None), 0);
+            assert_eq!(select_memory_source(source, || None, || None), None);
         }
     }
 
@@ -915,7 +1051,7 @@ mod tests {
 
         for source in [ProcessMemorySource::Rss, ProcessMemorySource::Pss] {
             assert!(
-                read_memory_bytes(pid, page, source) > 0,
+                read_memory_bytes(pid, page, source).is_some_and(|bytes| bytes > 0),
                 "{source:?} reported no memory for this live process"
             );
         }
