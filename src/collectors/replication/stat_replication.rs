@@ -125,7 +125,8 @@ impl Collector for StatReplicationCollector {
                 db.sql.table = "pg_stat_replication"
             );
 
-            // Compatible with postgres_exporter for PG >= 10
+            // Compatible with postgres_exporter for PG >= 10. On a standby, the position is what
+            // it can send on: what it received, or replayed from the archive.
             let rows = sqlx::query(
                 r"
                 SELECT
@@ -135,15 +136,15 @@ impl Collector for StatReplicationCollector {
                     COALESCE(s.slot_name::text, '') AS slot_name,
                     COALESCE(r.pid::text, '') AS pid,
                     (CASE pg_is_in_recovery() 
-                        WHEN 't' THEN pg_last_wal_receive_lsn() 
+                        WHEN 't' THEN GREATEST(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()) 
                         ELSE pg_current_wal_lsn() 
                     END) AS pg_current_wal_lsn,
                     (CASE pg_is_in_recovery() 
-                        WHEN 't' THEN pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_lsn('0/0'))::float 
+                        WHEN 't' THEN pg_wal_lsn_diff(GREATEST(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()), pg_lsn('0/0'))::float 
                         ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), pg_lsn('0/0'))::float 
                     END) AS pg_current_wal_lsn_bytes,
                     (CASE pg_is_in_recovery() 
-                        WHEN 't' THEN pg_wal_lsn_diff(pg_last_wal_receive_lsn(), r.replay_lsn)::float 
+                        WHEN 't' THEN pg_wal_lsn_diff(GREATEST(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()), r.replay_lsn)::float 
                         ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), r.replay_lsn)::float 
                     END) AS pg_wal_lsn_diff,
                     EXTRACT(EPOCH FROM (now() - r.reply_time))::double precision AS reply_time_seconds

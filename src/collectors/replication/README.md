@@ -52,11 +52,9 @@ Labels: `slot_name`, `slot_type`, `database`
 
 - `pg_replication_slots_pg_wal_lsn_diff` - WAL in bytes between the slot's `restart_lsn`
   and the server's current position. On a primary that position is
-  `pg_current_wal_lsn()`. On a standby it is `pg_last_wal_receive_lsn()`, the last WAL
-  received **by streaming**: a standby fed only from the WAL archive has no streaming
-  position, and its slots report 0 here whatever they retain. One that streamed earlier
-  and then switched to the archive keeps its last streamed position, so the value stops
-  following the WAL it replays.
+  `pg_current_wal_lsn()`. On a standby it is the last WAL it received by
+  streaming or replayed, whichever is later, so it also covers a standby that restores
+  archived WAL.
   A slot that has not reserved WAL yet reports 0. A slot invalidated by
   `max_slot_wal_keep_size` has no `restart_lsn` any more and no series here; its
   `pg_replication_slots_wal_status` is `lost`. A slot invalidated for another reason,

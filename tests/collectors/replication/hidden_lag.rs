@@ -7,7 +7,10 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 use pg_exporter::collectors::{
     Collector,
-    replication::{replica::ReplicaCollector, stat_replication::StatReplicationCollector},
+    replication::{
+        replica::ReplicaCollector, slots::ReplicationSlotsCollector,
+        stat_replication::StatReplicationCollector,
+    },
 };
 use prometheus::{Registry, proto::MetricFamily};
 use sqlx::PgPool;
@@ -45,10 +48,25 @@ mkdir /tmp/received
 nohup pg_receivewal -h 127.0.0.1 -U postgres -D /tmp/received >/dev/null 2>&1 &
 "#;
 
-async fn start_standbys(container: &ContainerAsync<GenericImage>) -> Result<()> {
+/// A standby that has no primary to stream from and restores the WAL of the primary's own
+/// directory, as it would from an archive.
+const ARCHIVE_STANDBY_SCRIPT: &str = r#"
+set -eu
+dir=/tmp/archive-standby
+pg_basebackup -h 127.0.0.1 -U postgres -D "${dir}" -Xs --checkpoint=fast
+printf "port=5434\nlisten_addresses='*'\nrestore_command='cp %s/pg_wal/%%%%f %%%%p'\n" "${PGDATA}" \
+  >> "${dir}/postgresql.auto.conf"
+touch "${dir}/standby.signal"
+pg_ctl -D "${dir}" -l /tmp/archive-standby.log -w start >/dev/null
+"#;
+
+async fn start_standbys(
+    container: &ContainerAsync<GenericImage>,
+    script: &'static str,
+) -> Result<()> {
     let result = container
         .exec(
-            ExecCommand::new(["gosu", "postgres", "bash", "-c", STANDBYS_SCRIPT])
+            ExecCommand::new(["gosu", "postgres", "bash", "-c", script])
                 .with_cmd_ready_condition(CmdWaitFor::exit()),
         )
         .await?;
@@ -120,7 +138,7 @@ async fn test_replication_never_hides_a_standby_that_is_behind() -> Result<()> {
         .await
         .context("failed to start the PostgreSQL container")?;
     let primary = connect_pool_for_container(&container).await?;
-    start_standbys(&container).await?;
+    start_standbys(&container, STANDBYS_SCRIPT).await?;
     // Not only the exit code: the runtime can report the script as finished while it is still
     // copying the primary, and what is written before the copy ends is no backlog.
     wait_for(&primary, "count(*) = 3 AND count(reply_time) = 3").await?;
@@ -183,5 +201,63 @@ async fn test_replication_never_hides_a_standby_that_is_behind() -> Result<()> {
 
     delayed.close().await;
     primary.close().await;
+    Ok(())
+}
+
+/// A slot on a standby that only restores archived WAL retains WAL like any other, although
+/// that standby never received a byte by streaming.
+#[tokio::test]
+async fn test_slot_on_an_archive_standby_reports_the_wal_it_retains() -> Result<()> {
+    if !common::ensure_container_runtime_for_test("the archive standby test")? {
+        return Ok(());
+    }
+
+    let container = GenericImage::new("postgres", &postgres_tag())
+        .with_exposed_port(5432.tcp())
+        .with_exposed_port(DELAYED_PORT.tcp())
+        .with_env_var("POSTGRES_PASSWORD", "postgres")
+        .start()
+        .await
+        .context("failed to start the PostgreSQL container")?;
+    let primary = connect_pool_for_container(&container).await?;
+    start_standbys(&container, ARCHIVE_STANDBY_SCRIPT).await?;
+    let host = container.get_host().await?.to_string();
+    let port = container.get_host_port_ipv4(DELAYED_PORT.tcp()).await?;
+    let standby = connect_pool_with_retry(&host, port).await?;
+    sqlx::query("SELECT pg_create_physical_replication_slot('retains_wal', true)")
+        .execute(&standby)
+        .await?;
+
+    sqlx::query("CREATE TABLE archived AS SELECT repeat('x', 1000) FROM generate_series(1, 5000)")
+        .execute(&primary)
+        .await?;
+    sqlx::query("SELECT pg_switch_wal()")
+        .execute(&primary)
+        .await?;
+
+    let mut retained = None;
+    for _ in 0..OBSERVE_ATTEMPTS {
+        let families = collect(&ReplicationSlotsCollector::new(), &standby).await?;
+        retained = families
+            .iter()
+            .find(|family| family.name() == "pg_replication_slots_pg_wal_lsn_diff")
+            .and_then(|family| family.get_metric().first())
+            .map(|metric| metric.get_gauge().value());
+        if retained.is_some_and(|bytes| bytes >= MIN_BACKLOG_BYTES) {
+            break;
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    let received: Option<String> = sqlx::query_scalar("SELECT pg_last_wal_receive_lsn()::text")
+        .fetch_one(&standby)
+        .await?;
+    standby.close().await;
+    primary.close().await;
+
+    ensure!(received.is_none(), "the standby streamed: {received:?}");
+    ensure!(
+        retained.is_some_and(|bytes| bytes >= MIN_BACKLOG_BYTES),
+        "the slot retains several MB, reported {retained:?}"
+    );
     Ok(())
 }

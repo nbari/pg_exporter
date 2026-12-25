@@ -110,7 +110,8 @@ impl Collector for ReplicationSlotsCollector {
                 db.sql.table = "pg_replication_slots"
             );
 
-            // Compatible with postgres_exporter, plus `wal_status`
+            // Compatible with postgres_exporter, plus `wal_status`. On a standby, the replay
+            // position counts as well: one that restores archived WAL receives none.
             let rows = sqlx::query(
                 r"
                 SELECT
@@ -120,7 +121,7 @@ impl Collector for ReplicationSlotsCollector {
                     active,
                     wal_status,
                     (CASE pg_is_in_recovery() 
-                        WHEN 't' THEN pg_wal_lsn_diff(pg_last_wal_receive_lsn(), restart_lsn) 
+                        WHEN 't' THEN pg_wal_lsn_diff(GREATEST(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()), restart_lsn) 
                         ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) 
                     END)::double precision AS pg_wal_lsn_diff
                 FROM pg_replication_slots
