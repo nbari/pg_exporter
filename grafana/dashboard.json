@@ -1664,7 +1664,7 @@
             ]
           },
           "color": {
-            "mode": "thresholds"
+            "mode": "palette-classic"
           }
         },
         "overrides": []
@@ -4009,6 +4009,97 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
+      "description": "Database multixact age as a percentage of autovacuum_multixact_freeze_max_age. Multixact IDs wrap around independently of transaction IDs, so a database can look fine in the freeze age panel and still be at risk here. At 100% autovacuum starts an aggressive vacuum; a value that keeps rising past it means that vacuum does not finish or is blocked.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 20,
+            "gradientMode": "none",
+            "hideFrom": {
+              "tooltip": false,
+              "viz": false,
+              "legend": false
+            },
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 142
+      },
+      "id": 790011,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.0.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "pg_vacuum_database_multixact_age_pct_of_max{job=\"$job\", instance=\"$instance\", datname=~\"$database|template[01]\"}",
+          "legendFormat": "{{datname}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Database Multixact Age (% of Max)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
       "description": "Number of tables that have never been autovacuumed. Should usually trend to 0 except for very new or static tables.",
       "fieldConfig": {
         "defaults": {
@@ -4041,7 +4132,7 @@
         "h": 4,
         "w": 12,
         "x": 0,
-        "y": 156
+        "y": 162
       },
       "id": 2136,
       "options": {
@@ -4109,7 +4200,7 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 156
+        "y": 162
       },
       "id": 2137,
       "options": {
@@ -4177,9 +4268,9 @@
       },
       "gridPos": {
         "h": 6,
-        "w": 12,
-        "x": 12,
-        "y": 142
+        "w": 24,
+        "x": 0,
+        "y": 148
       },
       "id": 2133,
       "options": {
@@ -4313,7 +4404,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 148
+        "y": 154
       },
       "id": 2134,
       "options": {
@@ -4404,7 +4495,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 148
+        "y": 154
       },
       "id": 17,
       "options": {
@@ -4495,7 +4586,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 160
+        "y": 166
       },
       "id": 18,
       "options": {
@@ -4588,7 +4679,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 160
+        "y": 166
       },
       "id": 790010,
       "options": {
@@ -4626,7 +4717,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 168
+        "y": 174
       },
       "id": 780007,
       "panels": [
@@ -4687,7 +4778,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 169,
+            "y": 175,
             "w": 12,
             "h": 8
           },
@@ -4779,7 +4870,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 169,
+            "y": 175,
             "w": 12,
             "h": 8
           },
@@ -4849,7 +4940,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 177,
+            "y": 183,
             "w": 12,
             "h": 4
           },
@@ -4916,7 +5007,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 177,
+            "y": 183,
             "w": 12,
             "h": 4
           },
@@ -5005,7 +5096,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 181,
+            "y": 187,
             "w": 12,
             "h": 8
           },
@@ -5124,7 +5215,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 181,
+            "y": 187,
             "w": 12,
             "h": 8
           },
@@ -5179,7 +5270,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 169
+        "y": 175
       },
       "id": 102,
       "panels": [
@@ -5242,7 +5333,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 170
+            "y": 176
           },
           "id": 6,
           "options": {
@@ -5334,7 +5425,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 178
+            "y": 184
           },
           "id": 7,
           "options": {
@@ -5426,7 +5517,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 186
+            "y": 192
           },
           "id": 8,
           "options": {
@@ -5517,7 +5608,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 194
+            "y": 200
           },
           "id": 11,
           "options": {
@@ -5609,7 +5700,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 202
+            "y": 208
           },
           "id": 10,
           "options": {
@@ -5710,7 +5801,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 210
+            "y": 216
           },
           "id": 9,
           "options": {
@@ -5752,7 +5843,7 @@
             "h": 12,
             "w": 24,
             "x": 0,
-            "y": 218
+            "y": 224
           },
           "id": 10024,
           "options": {
@@ -5775,7 +5866,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 170
+        "y": 176
       },
       "id": 2122,
       "panels": [
@@ -5838,7 +5929,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 171
+            "y": 177
           },
           "id": 2123,
           "options": {
@@ -5930,7 +6021,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 179
+            "y": 185
           },
           "id": 2124,
           "options": {
@@ -6022,7 +6113,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 187
+            "y": 193
           },
           "id": 2125,
           "options": {
@@ -6113,7 +6204,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 195
+            "y": 201
           },
           "id": 2126,
           "options": {
@@ -6205,7 +6296,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 203
+            "y": 209
           },
           "id": 2127,
           "options": {
@@ -6306,7 +6397,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 211
+            "y": 217
           },
           "id": 2128,
           "options": {
@@ -6350,7 +6441,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 171
+        "y": 177
       },
       "id": 103,
       "panels": [
@@ -6450,7 +6541,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 172
+            "y": 178
           },
           "id": 25,
           "options": {
@@ -6551,7 +6642,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 180
+            "y": 186
           },
           "id": 12,
           "options": {
@@ -6643,7 +6734,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 180
+            "y": 186
           },
           "id": 13,
           "options": {
@@ -6744,7 +6835,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 188
+            "y": 194
           },
           "id": 14,
           "options": {
@@ -6836,7 +6927,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 188
+            "y": 194
           },
           "id": 15,
           "options": {
@@ -6946,7 +7037,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 196
+            "y": 202
           },
           "id": 113,
           "options": {
@@ -7050,7 +7141,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 196
+            "y": 202
           },
           "id": 114,
           "options": {
@@ -7150,7 +7241,7 @@
             "h": 8,
             "w": 8,
             "x": 0,
-            "y": 204
+            "y": 210
           },
           "id": 2115,
           "options": {
@@ -7242,7 +7333,7 @@
             "h": 8,
             "w": 8,
             "x": 8,
-            "y": 204
+            "y": 210
           },
           "id": 2116,
           "options": {
@@ -7334,7 +7425,7 @@
             "h": 8,
             "w": 8,
             "x": 16,
-            "y": 204
+            "y": 210
           },
           "id": 117,
           "options": {
@@ -7396,7 +7487,7 @@
             "h": 4,
             "w": 8,
             "x": 0,
-            "y": 212
+            "y": 218
           },
           "id": 118,
           "options": {
@@ -7457,7 +7548,7 @@
             "h": 4,
             "w": 8,
             "x": 8,
-            "y": 212
+            "y": 218
           },
           "id": 119,
           "options": {
@@ -7518,7 +7609,7 @@
             "h": 4,
             "w": 8,
             "x": 16,
-            "y": 212
+            "y": 218
           },
           "id": 120,
           "options": {
@@ -7561,7 +7652,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 172
+        "y": 178
       },
       "id": 104,
       "panels": [
@@ -7624,7 +7715,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 173
+            "y": 179
           },
           "id": 16,
           "options": {
@@ -7714,7 +7805,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 181,
+            "y": 187,
             "w": 12,
             "h": 8
           },
@@ -7793,7 +7884,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 181,
+            "y": 187,
             "w": 6,
             "h": 8
           },
@@ -7862,7 +7953,7 @@
           },
           "gridPos": {
             "x": 18,
-            "y": 181,
+            "y": 187,
             "w": 6,
             "h": 8
           },
@@ -7953,7 +8044,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 189,
+            "y": 195,
             "w": 24,
             "h": 8
           },
@@ -7999,7 +8090,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 173
+        "y": 179
       },
       "id": 106,
       "panels": [
@@ -8039,7 +8130,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 174
+            "y": 180
           },
           "id": 130,
           "options": {
@@ -8090,7 +8181,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 174
+            "y": 180
           },
           "id": 131,
           "options": {
@@ -8139,7 +8230,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 182
+            "y": 188
           },
           "id": 2120,
           "options": {
@@ -8159,6 +8250,188 @@
             }
           ],
           "title": "Max Replication Lag Bytes",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "wal_status of every replication slot over time. reserved: normal. extended: the slot keeps more WAL than max_wal_size, still available. unreserved: past max_slot_wal_keep_size, the WAL can be removed at the next checkpoint. lost: the WAL is gone and the consumer cannot resume; a standby may have to be rebuilt. Slots that have not reserved WAL yet are not shown.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "fillOpacity": 80,
+                "lineWidth": 0,
+                "spanNulls": false
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "1": {
+                      "text": "reserved",
+                      "color": "green",
+                      "index": 0
+                    },
+                    "2": {
+                      "text": "extended",
+                      "color": "yellow",
+                      "index": 1
+                    },
+                    "3": {
+                      "text": "unreserved",
+                      "color": "orange",
+                      "index": 2
+                    },
+                    "4": {
+                      "text": "lost",
+                      "color": "red",
+                      "index": 3
+                    }
+                  }
+                }
+              ],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 196
+          },
+          "id": 790012,
+          "options": {
+            "alignValue": "left",
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "mergeValues": true,
+            "rowHeight": 0.8,
+            "showValue": "auto",
+            "tooltip": {
+              "mode": "single",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "4 * max by (slot_name) (pg_replication_slots_wal_status{job=\"$job\", instance=\"$instance\", wal_status=\"lost\"}) or 3 * max by (slot_name) (pg_replication_slots_wal_status{job=\"$job\", instance=\"$instance\", wal_status=\"unreserved\"}) or 2 * max by (slot_name) (pg_replication_slots_wal_status{job=\"$job\", instance=\"$instance\", wal_status=\"extended\"}) or 1 * max by (slot_name) (pg_replication_slots_wal_status{job=\"$job\", instance=\"$instance\", wal_status=\"reserved\"})",
+              "legendFormat": "{{slot_name}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Replication Slot WAL Status",
+          "type": "state-timeline"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "WAL that each replication slot keeps on disk because its consumer has not confirmed it. A slot nobody uses grows without limit unless max_slot_wal_keep_size is set, and can fill the disk. The line ends when a slot is lost because of max_slot_wal_keep_size. A slot lost for another reason, such as idle_replication_slot_timeout, keeps its line, and it keeps growing: see Replication Slot WAL Status.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "tooltip": false,
+                  "viz": false,
+                  "legend": false
+                },
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 196
+          },
+          "id": 790013,
+          "options": {
+            "legend": {
+              "calcs": [
+                "last"
+              ],
+              "displayMode": "table",
+              "placement": "right",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "10.0.0",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "pg_replication_slots_pg_wal_lsn_diff{job=\"$job\", instance=\"$instance\"}",
+              "legendFormat": "{{slot_name}}",
+              "refId": "A"
+            }
+          ],
+          "title": "WAL Retained by Replication Slot",
           "type": "timeseries"
         },
         {
@@ -8224,7 +8497,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 190
+            "y": 204
           },
           "id": 780001,
           "options": {
@@ -8316,7 +8589,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 190
+            "y": 204
           },
           "id": 780002,
           "options": {
@@ -8408,7 +8681,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 198
+            "y": 212
           },
           "id": 780003,
           "options": {
@@ -8461,7 +8734,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 174
+        "y": 180
       },
       "id": 107,
       "panels": [
@@ -8524,7 +8797,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 175
+            "y": 181
           },
           "id": 21,
           "options": {
@@ -8632,7 +8905,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 183,
+            "y": 189,
             "w": 12,
             "h": 8
           },
@@ -8724,7 +8997,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 183,
+            "y": 189,
             "w": 12,
             "h": 8
           },
@@ -8816,7 +9089,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 191,
+            "y": 197,
             "w": 24,
             "h": 8
           },
@@ -8864,7 +9137,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 199
+            "y": 205
           },
           "targets": [
             {
@@ -8913,7 +9186,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 199
+            "y": 205
           },
           "targets": [
             {
@@ -8989,7 +9262,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 207
+            "y": 213
           },
           "id": 99991,
           "options": {
@@ -9059,7 +9332,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 215
+            "y": 221
           },
           "id": 780039,
           "options": {
@@ -9127,7 +9400,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 215
+            "y": 221
           },
           "id": 780040,
           "options": {
@@ -9205,7 +9478,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 223
+            "y": 229
           },
           "id": 780041,
           "options": {
@@ -9273,7 +9546,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 223
+            "y": 229
           },
           "id": 780042,
           "options": {
@@ -9317,7 +9590,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 175
+        "y": 181
       },
       "id": 108,
       "panels": [
@@ -9380,7 +9653,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 176
+            "y": 182
           },
           "id": 22,
           "options": {
@@ -9471,7 +9744,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 176
+            "y": 182
           },
           "id": 23,
           "options": {
@@ -9515,7 +9788,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 176
+        "y": 182
       },
       "id": 110,
       "panels": [
@@ -9578,7 +9851,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 177
+            "y": 183
           },
           "id": 2138,
           "options": {
@@ -9670,7 +9943,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 177
+            "y": 183
           },
           "id": 112,
           "options": {
@@ -9715,7 +9988,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 185
+            "y": 191
           },
           "targets": [
             {
@@ -9764,7 +10037,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 185
+            "y": 191
           },
           "targets": [
             {
@@ -9816,7 +10089,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 177
+        "y": 183
       },
       "id": 1000,
       "panels": [
@@ -9868,7 +10141,7 @@
             "h": 2,
             "w": 6,
             "x": 0,
-            "y": 178
+            "y": 184
           },
           "id": 1001,
           "options": {
@@ -9942,7 +10215,7 @@
             "h": 2,
             "w": 6,
             "x": 6,
-            "y": 178
+            "y": 184
           },
           "id": 1002,
           "options": {
@@ -10005,7 +10278,7 @@
             "h": 2,
             "w": 6,
             "x": 12,
-            "y": 178
+            "y": 184
           },
           "id": 1003,
           "options": {
@@ -10055,7 +10328,7 @@
             "h": 2,
             "w": 6,
             "x": 18,
-            "y": 178
+            "y": 184
           },
           "id": 1004,
           "options": {
@@ -10138,7 +10411,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 180
+            "y": 186
           },
           "id": 1005,
           "options": {
@@ -10223,7 +10496,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 180
+            "y": 186
           },
           "id": 1006,
           "options": {
@@ -10318,7 +10591,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 188
+            "y": 194
           },
           "id": 1007,
           "options": {
@@ -10405,7 +10678,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 188
+            "y": 194
           },
           "id": 1008,
           "options": {
@@ -10452,7 +10725,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 178
+        "y": 184
       },
       "id": 2320,
       "panels": [
@@ -10513,7 +10786,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 179,
+            "y": 185,
             "w": 18,
             "h": 8
           },
@@ -10583,7 +10856,7 @@
           },
           "gridPos": {
             "x": 18,
-            "y": 179,
+            "y": 185,
             "w": 6,
             "h": 8
           },
@@ -10627,7 +10900,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 179
+        "y": 185
       },
       "id": 2400,
       "title": "I/O by backend type — requires --collector.stat_io",
@@ -10675,7 +10948,7 @@
             "h": 4,
             "w": 6,
             "x": 0,
-            "y": 180
+            "y": 186
           },
           "id": 2401,
           "options": {
@@ -10744,7 +11017,7 @@
             "h": 4,
             "w": 6,
             "x": 6,
-            "y": 180
+            "y": 186
           },
           "id": 2402,
           "options": {
@@ -10806,7 +11079,7 @@
             "h": 4,
             "w": 6,
             "x": 12,
-            "y": 180
+            "y": 186
           },
           "id": 2403,
           "options": {
@@ -10868,7 +11141,7 @@
             "h": 4,
             "w": 6,
             "x": 18,
-            "y": 180
+            "y": 186
           },
           "id": 2404,
           "options": {
@@ -10959,7 +11232,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 184
+            "y": 190
           },
           "id": 2405,
           "options": {
@@ -11051,7 +11324,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 184
+            "y": 190
           },
           "id": 2406,
           "options": {
@@ -11143,7 +11416,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 192
+            "y": 198
           },
           "id": 2407,
           "options": {
@@ -11235,7 +11508,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 192
+            "y": 198
           },
           "id": 2408,
           "options": {
@@ -11336,7 +11609,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 200
+            "y": 206
           },
           "id": 2409,
           "options": {
@@ -11428,7 +11701,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 200
+            "y": 206
           },
           "id": 2410,
           "options": {
@@ -11529,7 +11802,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 208
+            "y": 214
           },
           "id": 2411,
           "options": {
@@ -11621,7 +11894,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 208
+            "y": 214
           },
           "id": 2412,
           "options": {
@@ -11722,7 +11995,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 216
+            "y": 222
           },
           "id": 2413,
           "options": {
@@ -11814,7 +12087,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 216
+            "y": 222
           },
           "id": 2414,
           "options": {
@@ -11898,7 +12171,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 224
+            "y": 230
           },
           "id": 2415,
           "options": {
@@ -11941,7 +12214,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 180
+        "y": 186
       },
       "id": 780014,
       "panels": [
@@ -12012,7 +12285,7 @@
             "h": 9,
             "w": 18,
             "x": 0,
-            "y": 181
+            "y": 187
           },
           "id": 780015,
           "options": {
@@ -12082,7 +12355,7 @@
             "h": 3,
             "w": 6,
             "x": 18,
-            "y": 181
+            "y": 187
           },
           "id": 780016,
           "options": {
@@ -12145,7 +12418,7 @@
             "h": 3,
             "w": 6,
             "x": 18,
-            "y": 184
+            "y": 190
           },
           "id": 780017,
           "options": {
@@ -12208,7 +12481,7 @@
             "h": 3,
             "w": 6,
             "x": 18,
-            "y": 187
+            "y": 193
           },
           "id": 780043,
           "options": {
@@ -12249,7 +12522,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 181
+        "y": 187
       },
       "id": 780018,
       "panels": [
@@ -12320,7 +12593,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 182
+            "y": 188
           },
           "id": 780019,
           "options": {
@@ -12412,7 +12685,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 182
+            "y": 188
           },
           "id": 780020,
           "options": {
@@ -12504,7 +12777,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 190
+            "y": 196
           },
           "id": 780021,
           "options": {
@@ -12605,7 +12878,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 190
+            "y": 196
           },
           "id": 780022,
           "options": {
@@ -12658,7 +12931,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 182
+        "y": 188
       },
       "id": 780030,
       "panels": [
@@ -12723,7 +12996,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 183
+            "y": 189
           },
           "id": 780031,
           "options": {
@@ -12825,7 +13098,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 183
+            "y": 189
           },
           "id": 780032,
           "options": {
@@ -12917,7 +13190,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 191
+            "y": 197
           },
           "id": 780033,
           "options": {
@@ -13085,7 +13358,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 191
+            "y": 197
           },
           "id": 780034,
           "options": {
@@ -13206,7 +13479,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 199
+            "y": 205
           },
           "id": 780035,
           "options": {
@@ -13299,7 +13572,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 207
+            "y": 213
           },
           "id": 780037,
           "options": {
@@ -13417,7 +13690,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 207
+            "y": 213
           },
           "id": 780038,
           "options": {
@@ -13470,7 +13743,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 183
+        "y": 189
       },
       "id": 790009,
       "title": "Temp Disk Pressure (requires --collector.temp)",
@@ -13514,7 +13787,7 @@
             "h": 4,
             "w": 6,
             "x": 0,
-            "y": 184
+            "y": 190
           },
           "id": 790000,
           "options": {
@@ -13583,7 +13856,7 @@
             "h": 4,
             "w": 6,
             "x": 6,
-            "y": 184
+            "y": 190
           },
           "id": 790001,
           "options": {
@@ -13652,7 +13925,7 @@
             "h": 4,
             "w": 6,
             "x": 12,
-            "y": 184
+            "y": 190
           },
           "id": 790002,
           "options": {
@@ -13727,7 +14000,7 @@
             "h": 4,
             "w": 6,
             "x": 18,
-            "y": 184
+            "y": 190
           },
           "id": 790003,
           "options": {
@@ -13826,7 +14099,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 188
+            "y": 194
           },
           "id": 790004,
           "options": {
@@ -13918,7 +14191,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 188
+            "y": 194
           },
           "id": 790005,
           "options": {
@@ -14010,7 +14283,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 196
+            "y": 202
           },
           "id": 790006,
           "options": {
@@ -14102,7 +14375,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 196
+            "y": 202
           },
           "id": 790007,
           "options": {
@@ -14194,7 +14467,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 204
+            "y": 210
           },
           "id": 790008,
           "options": {
@@ -14235,7 +14508,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 184
+        "y": 190
       },
       "id": 200,
       "panels": [
@@ -14319,7 +14592,7 @@
             "h": 8,
             "w": 8,
             "x": 0,
-            "y": 185
+            "y": 191
           },
           "id": 201,
           "options": {
@@ -14425,7 +14698,7 @@
             "h": 8,
             "w": 8,
             "x": 8,
-            "y": 185
+            "y": 191
           },
           "id": 202,
           "options": {
@@ -14535,7 +14808,7 @@
             "h": 8,
             "w": 8,
             "x": 16,
-            "y": 185
+            "y": 191
           },
           "id": 2004,
           "options": {
@@ -14576,7 +14849,7 @@
           "fieldConfig": {
             "defaults": {
               "color": {
-                "mode": "thresholds"
+                "mode": "palette-classic"
               },
               "custom": {
                 "fillOpacity": 70,
@@ -14620,7 +14893,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 193
+            "y": 199
           },
           "id": 2003,
           "options": {
@@ -14716,7 +14989,7 @@
             "h": 12,
             "w": 12,
             "x": 12,
-            "y": 193
+            "y": 199
           },
           "id": 204,
           "options": {
@@ -14780,7 +15053,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 213
+            "y": 219
           },
           "id": 2005,
           "options": {
@@ -14865,7 +15138,7 @@
             "h": 4,
             "w": 12,
             "x": 0,
-            "y": 205
+            "y": 211
           },
           "id": 1011,
           "options": {
@@ -14937,7 +15210,7 @@
             "h": 4,
             "w": 8,
             "x": 0,
-            "y": 209
+            "y": 215
           },
           "id": 203,
           "options": {
@@ -14997,7 +15270,7 @@
             "h": 4,
             "w": 8,
             "x": 8,
-            "y": 209
+            "y": 215
           },
           "id": 2001,
           "options": {
@@ -15056,7 +15329,7 @@
             "h": 4,
             "w": 8,
             "x": 16,
-            "y": 209
+            "y": 215
           },
           "id": 2002,
           "options": {

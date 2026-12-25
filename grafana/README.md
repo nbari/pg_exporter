@@ -180,6 +180,8 @@ What pins the **xmin horizon** and blocks VACUUM from reclaiming dead tuples (an
 - **Replication Lag**: Replay delay on standby nodes
 - **Server Role**: Primary vs replica identification
 - **Max Replication Lag Bytes**: Maximum WAL byte lag across replicas
+- **Replication Slot WAL Status**: `reserved`, `extended`, `unreserved` or `lost` for every slot. The consumer of a `lost` slot cannot resume
+- **WAL Retained by Replication Slot**: WAL each slot keeps on disk. An abandoned slot can fill the disk
 - **Logical Slot Spill to Disk** (PostgreSQL 14+): bytes/s logical decoding spills to disk when `logical_decoding_work_mem` is too small
 - **Logical Slot Streamed to Subscriber** (PostgreSQL 14+): bytes/s streamed for in-progress transactions
 - **Logical Slot Spill / Stream Transactions**: spill/stream transaction rate from `pg_stat_replication_slots`

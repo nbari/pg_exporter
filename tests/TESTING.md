@@ -156,6 +156,7 @@ these tests tie every panel query back to a metric the exporter actually produce
 | Test | Needs a database | What it catches |
 | --- | --- | --- |
 | `dashboard_defaults_to_a_selectable_one_minute_refresh` | no | an import default incompatible with Grafana instances requiring a one-minute refresh, or a missing picker option |
+| `state_timelines_show_their_value_mappings` | no | a state timeline whose color mode ignores its value mappings, so that a bad state looks good |
 | `dashboard_metrics_are_declared_in_source` | no | a panel querying a metric name that exists nowhere in `src/` (typos, renames) |
 | `dashboard_metrics_are_exported_by_collectors` | yes | a metric that exists as a string in the source but never actually reaches `/metrics` |
 | `conditional_metrics_are_still_referenced_by_the_dashboard` | no | stale `CONDITIONAL_METRICS` entries that would mask a real regression |
@@ -167,7 +168,8 @@ first so a regex label *value* is never mistaken for a metric name.
 
 `dashboard_metrics_are_exported_by_collectors` **seeds its own fixtures** before scraping
 (`seed_scrape_fixtures`): a small table with insert/update/delete/index-scan/`ANALYZE`
-activity, and a sequence pushed past `--sequences.min-ratio`. Without them the scrape is
+activity, a sequence pushed past `--sequences.min-ratio`, and a physical replication slot
+that reserves WAL. Without them the scrape is
 correctly silent — `pg_stat_user_tables` has no rows on a database with no user tables,
 and the `sequences` collector deliberately exports nothing below the ratio. That is what
 made this test pass on a lived-in development database and fail on every clean CI

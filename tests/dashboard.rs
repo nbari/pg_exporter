@@ -178,6 +178,7 @@ const VERSION_GATED_PREFIXES: &[(&str, i32, &str)] = &[
 /// little activity is enough to give all 22 `pg_stat_user_tables_*` families a row.
 const SEED_TABLE: &str = "dashboard_contract_seed";
 const SEED_SEQUENCE: &str = "dashboard_contract_seed_seq";
+const SEED_SLOT: &str = "dashboard_contract_seed_slot";
 
 async fn seed_scrape_fixtures(pool: &sqlx::PgPool) -> Result<()> {
     for statement in [
@@ -200,6 +201,12 @@ async fn seed_scrape_fixtures(pool: &sqlx::PgPool) -> Result<()> {
         // 0.5 default of --sequences.min-ratio.
         format!("CREATE SEQUENCE {SEED_SEQUENCE} MAXVALUE 100"),
         format!("SELECT setval('{SEED_SEQUENCE}', 75)"),
+        // `true` reserves WAL right away; without it the slot has no wal_status. The WHERE
+        // clause reuses the slot of a run that was interrupted.
+        format!(
+            "SELECT pg_create_physical_replication_slot('{SEED_SLOT}', true) \
+             WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '{SEED_SLOT}')"
+        ),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(pool)
@@ -239,6 +246,11 @@ async fn drop_scrape_fixtures(pool: &sqlx::PgPool) -> Result<()> {
     for statement in [
         format!("DROP TABLE IF EXISTS {SEED_TABLE}"),
         format!("DROP SEQUENCE IF EXISTS {SEED_SEQUENCE}"),
+        // A slot left behind would retain WAL until the disk is full.
+        format!(
+            "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
+             WHERE slot_name = '{SEED_SLOT}'"
+        ),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(pool)
@@ -352,6 +364,38 @@ fn dashboard_defaults_to_a_selectable_one_minute_refresh() -> Result<()> {
         .as_array()
         .context("dashboard has no refresh intervals")?;
     assert!(intervals.contains(refresh));
+    Ok(())
+}
+
+/// A state timeline in `thresholds` color mode merges values by threshold and ignores the
+/// value mappings: a lost replication slot was drawn green and labelled "-∞+".
+#[test]
+fn state_timelines_show_their_value_mappings() -> Result<()> {
+    let dashboard: Value = serde_json::from_str(DASHBOARD)?;
+    let mut stack: Vec<&Value> = dashboard["panels"]
+        .as_array()
+        .context("dashboard has no panels array")?
+        .iter()
+        .collect();
+    let mut checked = 0;
+    while let Some(panel) = stack.pop() {
+        if let Some(nested) = panel["panels"].as_array() {
+            stack.extend(nested.iter());
+        }
+        let defaults = &panel["fieldConfig"]["defaults"];
+        let mapped = defaults["mappings"]
+            .as_array()
+            .is_some_and(|mappings| !mappings.is_empty());
+        if panel["type"] == "state-timeline" && mapped {
+            checked += 1;
+            assert_ne!(
+                defaults["color"]["mode"], "thresholds",
+                "panel {} hides its value mappings",
+                panel["title"]
+            );
+        }
+    }
+    assert!(checked > 0, "no state timeline with value mappings found");
     Ok(())
 }
 
