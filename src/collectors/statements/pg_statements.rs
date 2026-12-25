@@ -16,7 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tracing::{debug, info_span, instrument, warn};
+use tracing::{debug, error, info_span, instrument, warn};
 use tracing_futures::Instrument as _;
 
 /// `PgStatementsCollector` tracks `pg_stat_statements` metrics
@@ -29,8 +29,8 @@ use tracing_futures::Instrument as _;
 /// - WAL generation per `query`
 /// - Cache hit ratios
 ///
-/// This collector exposes the top N queries by total execution time plus the top N
-/// queries by temporary blocks written, so a statement that spills to disk cannot
+/// This collector exposes the top N queries by total execution time, temporary blocks
+/// written, calls, mean execution time and WAL, so a statement that spills to disk cannot
 /// disappear from the temp metrics just because it is not one of the slowest.
 ///
 /// # Scrape cost
@@ -161,6 +161,56 @@ const SELF_QUERY_PREFIXES: [&str; 2] = [
     "WITH /* pg_exporter:statements */",
     "SELECT /* pg_exporter:statements */",
 ];
+
+/// Cuts a statement off where a password or another secret begins.
+///
+/// `PostgreSQL` stores utility statements such as `CREATE ROLE ... PASSWORD '...'` as they were
+/// sent. A single run is enough to lead the ranking by mean time, and the label would publish
+/// the password. Everything after the keyword goes, so no quoting style and no second secret
+/// has to be understood. `PASSWORD` and `CONNECTION` only count in front of a string, so an
+/// ordinary column with that name stays readable.
+fn mask_secrets(text: &str) -> String {
+    // Keeps the length in bytes, so positions fit both.
+    let lower = text.to_ascii_lowercase();
+    let starts_string = |rest: &str| {
+        let mut chars = rest.chars();
+        rest.starts_with("e'")
+            || rest.starts_with("u&'")
+            || match chars.next() {
+                Some('\'') => true,
+                // `$tag$secret$tag$`, but not the parameter `$1`.
+                Some('$') => chars.next().is_some_and(|next| !next.is_ascii_digit()),
+                _ => false,
+            }
+    };
+    let cut = ["password", "connection", "options"]
+        .iter()
+        .flat_map(|keyword| {
+            lower
+                .match_indices(keyword)
+                .map(|(start, found)| (*keyword, start, start + found.len()))
+        })
+        .filter(|(keyword, start, end)| {
+            let whole_word = lower
+                .get(..*start)
+                .and_then(|before| before.chars().next_back())
+                .is_none_or(|before| !before.is_alphanumeric() && before != '_');
+            let rest = lower.get(*end..).unwrap_or_default().trim_start();
+            whole_word
+                && if *keyword == "options" {
+                    rest.starts_with('(')
+                } else {
+                    starts_string(rest)
+                }
+        })
+        .map(|(_, _, end)| end)
+        .min();
+
+    match cut.and_then(|end| text.get(..end)) {
+        Some(kept) => format!("{kept} ***"),
+        None => text.to_string(),
+    }
+}
 
 /// Maximum length of the `query_short` label value.
 const QUERY_SHORT_MAX_LEN: usize = 80;
@@ -534,7 +584,7 @@ impl PgStatementsCollector {
             && !row.try_get::<bool, _>("sees_all_statements")?
             && !self.hidden_statements_warned.swap(true, Ordering::Relaxed)
         {
-            warn!(
+            error!(
                 "the exporter role cannot see the statements of other roles; the \
                  pg_stat_statements metrics only cover its own \
                  (GRANT pg_monitor TO <exporter role>)"
@@ -726,7 +776,7 @@ impl PgStatementsCollector {
             }
 
             if let Some(text) = Self::cacheable_text(text.as_deref()) {
-                cache.texts.insert(queryid, text);
+                cache.texts.insert(queryid, mask_secrets(&text));
             }
         }
     }
@@ -1386,6 +1436,65 @@ mod tests {
         }
         assert!(query.contains("COALESCE(s.wal_bytes, 0)::bigint AS wal_bytes"));
         assert!(query.contains("::double precision AS total_exec_time_sec"));
+    }
+
+    #[test]
+    fn test_secrets_are_cut_off() {
+        for (text, expected) in [
+            ("CREATE ROLE a LOGIN PASSWORD 'x' ADMIN b", "CREATE ROLE a LOGIN PASSWORD ***"),
+            ("alter user a password\n\t'x", "alter user a password ***"),
+            ("ALTER ROLE a PASSWORD'x'", "ALTER ROLE a PASSWORD ***"),
+            ("ALTER ROLE a PASSWORD E'x'", "ALTER ROLE a PASSWORD ***"),
+            ("ALTER ROLE a PASSWORD U&'x'", "ALTER ROLE a PASSWORD ***"),
+            ("ALTER ROLE a PASSWORD $$x$$", "ALTER ROLE a PASSWORD ***"),
+            ("ALTER ROLE a PASSWORD $t$x$t$", "ALTER ROLE a PASSWORD ***"),
+            ("ALTER ROLE password PASSWORD 'x'", "ALTER ROLE password PASSWORD ***"),
+            ("CREATE SUBSCRIPTION s CONNECTION 'host=h password=x'", "CREATE SUBSCRIPTION s CONNECTION ***"),
+            ("CREATE USER MAPPING FOR a SERVER s OPTIONS (password 'x')", "CREATE USER MAPPING FOR a SERVER s OPTIONS ***"),
+            ("ALTER ROLE \u{e9}t\u{e9} PASSWORD 'x'", "ALTER ROLE \u{e9}t\u{e9} PASSWORD ***"),
+        ] {
+            assert_eq!(mask_secrets(text), expected);
+        }
+        for ordinary in [
+            "SELECT password, connection FROM users WHERE password = $1",
+            "ALTER ROLE a PASSWORD NULL",
+            "ALTER ROLE a PASSWORD $1",
+            "SELECT options FROM t",
+            "SELECT my_password 'alias'",
+            "",
+        ] {
+            assert_eq!(mask_secrets(ordinary), ordinary);
+        }
+    }
+
+    /// On most servers one statement leads several rankings, so a live test cannot tell that
+    /// each of them is there.
+    #[test]
+    fn test_every_ranking_is_exported() {
+        let query = PgStatementsCollector::build_pg_statements_query(true);
+        let selected = query
+            .split("selected AS (")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .unwrap_or_default();
+        for (ranking, column) in [
+            ("top_by_time", "total_exec_time_sec"),
+            ("top_by_temp", "temp_blks_written"),
+            ("top_by_calls", "calls"),
+            ("top_by_mean", "mean_exec_time_sec"),
+            ("top_by_wal", "wal_bytes"),
+        ] {
+            let definition = query
+                .split(&format!("{ranking} AS ("))
+                .nth(1)
+                .and_then(|rest| rest.split(')').next())
+                .unwrap_or_default();
+            assert!(
+                definition.contains(&format!("ORDER BY {column} DESC LIMIT $2")),
+                "{ranking}: {definition}"
+            );
+            assert!(selected.contains(ranking), "{ranking} is not exported");
+        }
     }
 
     #[test]

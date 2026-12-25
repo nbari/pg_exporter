@@ -248,23 +248,22 @@ such as
 CREATE ROLE app LOGIN PASSWORD 'correct horse battery staple';
 ```
 
-is stored verbatim, and if it ranks in the exported top-N its first 80 characters become
-the `query_short` label:
+is stored verbatim. The exporter cuts the text off where a secret begins, so the label
+says that there was one and not what it was:
 
 ```text
-postgres_pg_stat_statements_calls_total{...,query_short="CREATE ROLE app LOGIN PASSWORD 'correct horse battery staple'",...} 1
+postgres_pg_stat_statements_calls_total{...,query_short="CREATE ROLE app LOGIN PASSWORD ***",...} 1
 ```
 
-PostgreSQL shows that text only to superusers and members of `pg_read_all_stats`. The
-exporter republishes it to everyone who can reach `/metrics`, and Prometheus keeps it for
-its retention period, past a `pg_stat_statements_reset()` and past the password's own
-lifetime. Other statements that carry credentials, such as `ALTER ROLE ... PASSWORD`,
-`CREATE SUBSCRIPTION ... CONNECTION`, or `CREATE USER MAPPING ... OPTIONS (password ...)`,
-can be exposed the same way when the secret falls within the first 80 characters.
+This covers a string after `PASSWORD` or `CONNECTION` (`CREATE` and `ALTER ROLE`, `USER`
+and `SUBSCRIPTION`) and everything in `OPTIONS (...)` (foreign servers and user mappings).
+It does not recognise a secret anywhere else, for example in a function call or in a
+comment, and such a statement only has to rank in one of the five rankings to be exported.
+A statement that ran once ranks by the time of that run.
 
-This needs a secret-bearing statement to rank in the top-N by total execution time, which
-is unlikely on a busy server and realistic on a quiet one or shortly after a statistics
-reset.
+Up to version 0.25.1 the text was exported as it was. PostgreSQL shows it only to superusers
+and members of `pg_read_all_stats`, but the exporter republished it to everyone who can
+reach `/metrics`, and Prometheus keeps it for its retention period.
 
 #### Literals in ordinary statements
 

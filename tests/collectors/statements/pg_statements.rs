@@ -688,6 +688,9 @@ async fn test_pg_statements_collector_excludes_own_query() -> Result<()> {
     wait_for_background_text_lookup(pool).await?;
 
     // The following scrape must filter them out using the background-populated cache.
+    // PostgreSQL records the lookup before the collector has read its result, so wait for a
+    // text to show up.
+    collect_until_query_short(&collector, pool, &registry, "").await?;
     collector.collect(pool).await?;
 
     assert_no_self_queryid_exposed(pool, &registry).await?;
@@ -1199,6 +1202,74 @@ async fn test_pg_statements_without_query_text_lookups() -> Result<()> {
     );
 
     test_db.cleanup().await?;
+    Ok(())
+}
+
+/// A single run of `CREATE ROLE ... PASSWORD` can lead the ranking by mean time, and
+/// `PostgreSQL` keeps its text as it was sent.
+#[tokio::test]
+async fn test_pg_statements_masks_passwords_in_query_short() -> Result<()> {
+    const SECRET: &str = "s3cr3t";
+    let Some(test_db) = setup_pg_statements_test_db().await? else {
+        return Ok(());
+    };
+    let pool = test_db.pool();
+    // Roles are shared by the whole server.
+    let role = format!("mask_{}", std::process::id());
+    let statements = [
+        format!("CREATE ROLE {role} LOGIN PASSWORD '{SECRET}'"),
+        format!("ALTER ROLE {role} ENCRYPTED password $x${SECRET}$x$"),
+        format!("ALTER USER {role} CREATEDB PASSWORD E'{SECRET}'"),
+        "CREATE FOREIGN DATA WRAPPER mask_fdw".to_string(),
+        format!("CREATE SERVER mask_srv FOREIGN DATA WRAPPER mask_fdw OPTIONS (pw '{SECRET}')"),
+        format!("CREATE USER MAPPING FOR {role} SERVER mask_srv OPTIONS (password '{SECRET}')"),
+        "SELECT 1 AS password, 2 AS connection".to_string(),
+        "DROP FOREIGN DATA WRAPPER mask_fdw CASCADE".to_string(),
+        format!("DROP ROLE {role}"),
+    ];
+    let mut outcome = Ok(());
+    for statement in &statements {
+        outcome = outcome.and(
+            sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                .execute(pool)
+                .await
+                .map(|_| ()),
+        );
+    }
+
+    let collector = PgStatementsCollector::with_top_n(5000);
+    let registry = Registry::new();
+    collector.register_metrics(&registry)?;
+    let needle = format!("CREATE ROLE {role} LOGIN PASSWORD ***");
+    let created = collect_until_query_short(&collector, pool, &registry, &needle).await?;
+    let labels: Vec<String> = registry
+        .gather()
+        .iter()
+        .flat_map(prometheus::proto::MetricFamily::get_metric)
+        .flat_map(prometheus::proto::Metric::get_label)
+        .filter(|label| label.name() == "query_short")
+        .map(|label| label.value().to_string())
+        .collect();
+    test_db.cleanup().await?;
+    outcome?;
+
+    assert!(!created.is_empty(), "{needle} is missing");
+    for expected in [
+        format!("ALTER ROLE {role} ENCRYPTED password ***"),
+        format!("ALTER USER {role} CREATEDB PASSWORD ***"),
+        "CREATE SERVER mask_srv FOREIGN DATA WRAPPER mask_fdw OPTIONS ***".to_string(),
+        format!("CREATE USER MAPPING FOR {role} SERVER mask_srv OPTIONS ***"),
+    ] {
+        assert!(labels.contains(&expected), "{expected} is missing");
+    }
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.ends_with("AS password, $2 AS connection")),
+        "an ordinary column name must stay readable"
+    );
+    let leaked: Vec<&String> = labels.iter().filter(|l| l.contains(SECRET)).collect();
+    assert!(leaked.is_empty(), "passwords in query_short: {leaked:?}");
     Ok(())
 }
 

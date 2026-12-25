@@ -21,7 +21,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
-use tracing::warn;
+use tracing::error;
 
 /// Global holder for excluded databases, set once at startup via CLI/env.
 static EXCLUDED: OnceCell<Arc<[String]>> = OnceCell::new();
@@ -549,7 +549,7 @@ pub async fn session_details_visible(pool: &PgPool) -> Result<bool> {
     if visible {
         HIDDEN_SESSIONS_WARNED.store(false, Ordering::Relaxed);
     } else if !HIDDEN_SESSIONS_WARNED.swap(true, Ordering::Relaxed) {
-        warn!(
+        error!(
             "the exporter role cannot see the sessions of other roles; connection, wait event, \
              long-running query and TLS connection metrics will not be published \
              (GRANT pg_monitor TO <exporter role>)"
