@@ -3519,7 +3519,7 @@
       },
       "targets": [
         {
-          "expr": "100 * rate(pg_stat_wal_fpi_total{job=\"$job\", instance=\"$instance\"}[5m]) / clamp_min(rate(pg_stat_wal_records_total{job=\"$job\", instance=\"$instance\"}[5m]), 1)",
+          "expr": "100 * rate(pg_stat_wal_fpi_total{job=\"$job\", instance=\"$instance\"}[5m]) / ((rate(pg_stat_wal_records_total{job=\"$job\", instance=\"$instance\"}[5m])) > 0)",
           "legendFormat": "FPI ratio %",
           "refId": "A"
         }
@@ -10768,7 +10768,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) / clamp_min(sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) + sum(rate(pg_stat_io_reads_total{job=\"$job\", instance=\"$instance\"}[5m])), 1)",
+              "expr": "sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) / ((sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) + sum(rate(pg_stat_io_reads_total{job=\"$job\", instance=\"$instance\"}[5m]))) > 0)",
               "legendFormat": "Buffer Cache Hit Ratio",
               "refId": "A"
             }
@@ -11168,7 +11168,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type) / clamp_min(sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type) + sum(rate(pg_stat_io_reads_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type), 1)",
+              "expr": "sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type) / ((sum(rate(pg_stat_io_hits_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type) + sum(rate(pg_stat_io_reads_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type)) > 0)",
               "legendFormat": "{{backend_type}}",
               "refId": "A"
             }
@@ -11554,7 +11554,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "sum(rate(pg_stat_io_read_time_seconds_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type) / clamp_min(sum(rate(pg_stat_io_reads_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type), 1)",
+              "expr": "sum(rate(pg_stat_io_read_time_seconds_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type) / ((sum(rate(pg_stat_io_reads_total{job=\"$job\", instance=\"$instance\"}[5m])) by (backend_type)) > 0)",
               "legendFormat": "{{backend_type}}",
               "refId": "A"
             }
@@ -11646,7 +11646,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "sum(rate(pg_stat_io_write_time_seconds_total{job=\"$job\", instance=\"$instance\"}[5m])) / clamp_min(sum(rate(pg_stat_io_writes_total{job=\"$job\", instance=\"$instance\"}[5m])), 1)",
+              "expr": "sum(rate(pg_stat_io_write_time_seconds_total{job=\"$job\", instance=\"$instance\"}[5m])) / ((sum(rate(pg_stat_io_writes_total{job=\"$job\", instance=\"$instance\"}[5m]))) > 0)",
               "legendFormat": "avg write",
               "refId": "A"
             },
@@ -11655,7 +11655,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "sum(rate(pg_stat_io_fsync_time_seconds_total{job=\"$job\", instance=\"$instance\"}[5m])) / clamp_min(sum(rate(pg_stat_io_fsyncs_total{job=\"$job\", instance=\"$instance\"}[5m])), 1)",
+              "expr": "sum(rate(pg_stat_io_fsync_time_seconds_total{job=\"$job\", instance=\"$instance\"}[5m])) / ((sum(rate(pg_stat_io_fsyncs_total{job=\"$job\", instance=\"$instance\"}[5m]))) > 0)",
               "legendFormat": "avg fsync",
               "refId": "B"
             }
@@ -12345,7 +12345,7 @@
                 "type": "prometheus",
                 "uid": "${DS_PROMETHEUS}"
               },
-              "expr": "rate(pg_stat_slru_blks_hit_total{job=\"$job\", instance=\"$instance\"}[5m]) / clamp_min(rate(pg_stat_slru_blks_hit_total{job=\"$job\", instance=\"$instance\"}[5m]) + rate(pg_stat_slru_blks_read_total{job=\"$job\", instance=\"$instance\"}[5m]), 1)",
+              "expr": "rate(pg_stat_slru_blks_hit_total{job=\"$job\", instance=\"$instance\"}[5m]) / ((rate(pg_stat_slru_blks_hit_total{job=\"$job\", instance=\"$instance\"}[5m]) + rate(pg_stat_slru_blks_read_total{job=\"$job\", instance=\"$instance\"}[5m])) > 0)",
               "refId": "A",
               "legendFormat": "{{name}}"
             }

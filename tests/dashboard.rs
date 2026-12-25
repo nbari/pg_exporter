@@ -620,6 +620,34 @@ fn repack_candidates_use_one_instant_query_for_bytes_and_ratios() -> Result<()> 
 /// Prometheus anchors the pattern on both ends, which is what keeps a real
 /// `18.0` from losing its minor; the test applies the panel's own pattern the
 /// same way.
+/// `clamp_min(rate(...), 1)` keeps a divisor away from zero, but `1` is one event per
+/// *second*: below that the result is wrong instead of absent. One fsync of 0.5 s per
+/// minute was shown as 0.008 s. Divide by `(rate(...) > 0)` instead.
+#[test]
+fn dashboard_never_clamps_a_rate_to_one_per_second() -> Result<()> {
+    let clamped_rate = Regex::new(r"clamp_min\([^,]*rate\(.*,\s*1\)")?;
+    assert!(clamped_rate.is_match("a / clamp_min(sum(rate(b_total[5m])), 1)"));
+
+    let dashboard: Value = serde_json::from_str(DASHBOARD)?;
+    let mut pending: Vec<&Value> = vec![&dashboard];
+    let mut expressions = 0;
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(fields) => {
+                if let Some(expr) = fields.get("expr").and_then(Value::as_str) {
+                    expressions += 1;
+                    assert!(!clamped_rate.is_match(expr), "clamped rate in: {expr}");
+                }
+                pending.extend(fields.values());
+            }
+            _ => {}
+        }
+    }
+    assert!(expressions > 0, "the dashboard has no expressions");
+    Ok(())
+}
+
 #[test]
 fn version_panel_shows_major_and_minor_for_old_and_new_exporters() -> Result<()> {
     let dashboard: Value = serde_json::from_str(DASHBOARD)?;

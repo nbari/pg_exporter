@@ -355,7 +355,7 @@ timing series stay at zero). Average read latency in seconds:
 ```promql
 sum(rate(pg_stat_io_read_time_seconds_total[5m]))
 /
-clamp_min(sum(rate(pg_stat_io_reads_total[5m])), 1)
+(sum(rate(pg_stat_io_reads_total[5m])) > 0)
 ```
 
 > **Note:** `track_io_timing` is **off by default**. The count, byte, and eviction metrics
