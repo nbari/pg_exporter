@@ -76,12 +76,20 @@ cardinality stays constant regardless of how many backends exist.
 - `pg_system_process_group_cpu_seconds_total{group="postgres"}` — cumulative CPU
   **seconds** consumed by the group. It is built by summing positive per-PID
   deltas across scrapes, so backend churn never makes the counter go backwards.
+  On Linux it includes sessions and parallel workers that start and end between two
+  scrapes, and commands such as `archive_command`, because the postmaster accumulates
+  the CPU time of its children. On FreeBSD a process that ended loses the time since
+  the last scrape.
   Read it as CPU-cores with `rate(...)`; divide by `pg_system_cpu_cores` for the
   busy fraction of the whole host.
 - `pg_system_process_group_memory_bytes{group="postgres"}` — private resident
   memory of the group in **bytes** (summed RSS on FreeBSD).
 - `pg_system_process_group_count{group="postgres"}` — number of live `postgres*`
   processes.
+
+The CPU and memory series are absent when the total is not known: when a process could not
+be read, or when there is no `postgres*` process at all, for example because PostgreSQL
+runs on another host or in another PID namespace.
 
 > **Private RSS by default, PSS opt-in:** on Linux the memory gauge is the
 > group's **private resident memory** — `resident − shared` from

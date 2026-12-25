@@ -7,9 +7,10 @@
 //! `PostgreSQL` itself eating the box, or is it a co-located neighbour?*
 //!
 //! - **CPU** is a cumulative counter, `pg_system_process_group_cpu_seconds_total`
-//!   (`utime + stime`). It is built by accumulating per-PID deltas so process
-//!   churn (backends coming and going) never makes the group counter go
-//!   backwards; use `rate()` to get "cores consumed by `PostgreSQL`".
+//!   (`utime + stime`). It is built by accumulating per-PID deltas, and on Linux
+//!   what the postmaster accumulated for the processes that exited, so process
+//!   churn (backends coming and going) is counted and never makes the group
+//!   counter go backwards; use `rate()` to get "cores consumed by `PostgreSQL`".
 //! - **Memory** is `pg_system_process_group_memory_bytes`. On Linux this defaults
 //!   to the group's **private resident memory**: `resident − shared` from
 //!   `/proc/<pid>/statm`, one cheap read per process. Shared pages are excluded
@@ -150,8 +151,11 @@ struct ProcSample {
     /// When the process started, in the unit of the platform. Tells a process apart from an
     /// earlier one with the same PID. `None` when it could not be read.
     started: Option<u64>,
+    parent: Option<u32>,
     /// `None` when the process is there but its CPU time could not be read.
     cpu_seconds: Option<f64>,
+    /// CPU time of its children that exited. `None` where the platform does not tell.
+    reaped_cpu_seconds: Option<f64>,
     /// `None` when the process is there but its memory could not be read.
     mem_bytes: Option<u64>,
 }
@@ -172,21 +176,136 @@ fn parse_stat_cpu_ticks(stat: &str) -> Option<u64> {
     Some(utime.saturating_add(stime))
 }
 
-/// Parses the start time (field 22, clock ticks since boot) from a `/proc/<pid>/stat` line.
+/// Reads the numeric field `number` (counted from 1, as in proc(5)) of a `/proc/<pid>/stat`
+/// line. Only for the fields after `comm`.
 #[cfg(target_os = "linux")]
-fn parse_stat_start_ticks(stat: &str) -> Option<u64> {
+fn parse_stat_field(stat: &str, number: usize) -> Option<u64> {
     let rparen = stat.rfind(')')?;
-    stat.get(rparen + 1..)?.split_whitespace().nth(19)?.parse().ok()
+    stat.get(rparen + 1..)?
+        .split_whitespace()
+        .nth(number.checked_sub(3)?)?
+        .parse()
+        .ok()
+}
+
+/// What is remembered of a process until the next sample.
+#[derive(Clone, Copy, Debug)]
+struct Baseline {
+    started: Option<u64>,
+    parent: Option<u32>,
+    /// `None` when the process was seen but its CPU time never read.
+    cpu_seconds: Option<f64>,
+    reaped_cpu_seconds: Option<f64>,
 }
 
 /// CPU accounting of the group between two samples.
 #[derive(Debug, Default)]
 struct CpuState {
-    /// Start time and last cumulative CPU seconds of every live process, by PID.
-    baselines: HashMap<u32, (Option<u64>, f64)>,
+    /// Every live process, by PID.
+    baselines: HashMap<u32, Baseline>,
+    /// Processes that are gone but whose CPU time their parent does not account for yet.
+    exited: Vec<Baseline>,
     /// What the counter stands for. Kept here because the series is removed while a sample is
     /// incomplete, and has to come back with its value.
     total: f64,
+}
+
+/// Clock ticks are rounded down for every process, so the CPU time of an exited process can
+/// be a little more than what its parent gained.
+const REAPED_TOLERANCE_SECONDS: f64 = 0.05;
+
+impl CpuState {
+    /// Adds the CPU time used since the previous sample to `total`, which never decreases.
+    ///
+    /// Comparing the live processes alone misses most of the work of short sessions and
+    /// parallel workers: they start, or end, between two samples. Two more things are known:
+    ///
+    /// - A new process whose parent was there before was started since, so all its CPU time
+    ///   is new. Any other new process is a server seen for the first time, with a past.
+    /// - On Linux a parent accumulates the CPU time of the children that exited. What it
+    ///   gained, minus what was already counted for them while they lived, is new.
+    fn advance(&mut self, samples: &[ProcSample]) {
+        let old = std::mem::take(&mut self.baselines);
+        let current: HashMap<u32, &ProcSample> =
+            samples.iter().map(|sample| (sample.pid, sample)).collect();
+        // Still the same process. When it cannot be read there is no start time to compare.
+        let survived = |pid: u32| {
+            old.get(&pid).is_some_and(|baseline| {
+                current.get(&pid).is_some_and(|sample| {
+                    sample.cpu_seconds.is_none() || sample.started == baseline.started
+                })
+            })
+        };
+
+        // What every parent gained from children that exited.
+        let mut reaped: HashMap<u32, f64> = HashMap::new();
+        for sample in samples {
+            let known = old.get(&sample.pid).copied();
+            let Some(cpu_seconds) = sample.cpu_seconds else {
+                // Unknown, not 0: that would be a reset, and the next reading would add
+                // everything the process ever used.
+                let unread = Baseline {
+                    started: sample.started,
+                    parent: sample.parent,
+                    cpu_seconds: None,
+                    reaped_cpu_seconds: None,
+                };
+                self.baselines.insert(sample.pid, known.unwrap_or(unread));
+                continue;
+            };
+
+            // The baseline of an earlier process with the same PID does not count.
+            let same = known.filter(|baseline| baseline.started == sample.started);
+            let never_read = known.is_some_and(|baseline| baseline.cpu_seconds.is_none());
+            let since = if let Some(baseline) = same {
+                baseline.cpu_seconds.zip(baseline.reaped_cpu_seconds.or(Some(0.0)))
+            } else if !never_read && sample.parent.is_some_and(survived) {
+                Some((0.0, 0.0))
+            } else {
+                None
+            };
+            if let Some((cpu_before, reaped_before)) = since {
+                self.total += (cpu_seconds - cpu_before).max(0.0);
+                if let Some(now) = sample.reaped_cpu_seconds {
+                    reaped.insert(sample.pid, (now - reaped_before).max(0.0));
+                }
+            }
+            self.baselines.insert(
+                sample.pid,
+                Baseline {
+                    started: sample.started,
+                    parent: sample.parent,
+                    cpu_seconds: Some(cpu_seconds),
+                    reaped_cpu_seconds: sample.reaped_cpu_seconds,
+                },
+            );
+        }
+
+        let gone = old
+            .iter()
+            .filter(|(pid, _)| !survived(**pid))
+            .map(|(_, baseline)| *baseline);
+        let exited: Vec<Baseline> = self.exited.drain(..).chain(gone).collect();
+        for process in exited {
+            // Without these the parent does not say what its children used, or is gone too.
+            let (Some(cpu), Some(own_reaped)) = (process.cpu_seconds, process.reaped_cpu_seconds)
+            else {
+                continue;
+            };
+            let Some(parent) = process.parent.filter(|parent| survived(*parent)) else {
+                continue;
+            };
+            let counted = cpu + own_reaped;
+            match reaped.get_mut(&parent) {
+                Some(gained) if *gained + REAPED_TOLERANCE_SECONDS >= counted => {
+                    *gained = (*gained - counted).max(0.0);
+                }
+                // Not reaped yet, or the parent could not be read: settle it later.
+                _ => self.exited.push(process),
+            }
+        }
+        self.total += reaped.values().sum::<f64>();
+    }
 }
 
 /// Extracts the `Pss:` value (in kB) from a `/proc/<pid>/smaps_rollup` dump.
@@ -285,13 +404,15 @@ fn read_memory_bytes(pid: u32, page_size: u64, source: ProcessMemorySource) -> O
 /// Blocking, synchronous I/O: callers must run this on the blocking pool via
 /// `blocking::offload`, never inline on a runtime worker (issue #35).
 ///
-/// A process that exits during the walk is left out. Fails when `/proc` cannot be listed:
-/// an empty list would read as "no process is running".
+/// A process that exits during the walk is left out. Fails when `/proc` cannot be listed, or
+/// when no process matches and some could not be read: an empty list would read as "no
+/// process is running".
 #[cfg(target_os = "linux")]
 fn sample_processes(prefix: &str, source: ProcessMemorySource) -> std::io::Result<Vec<ProcSample>> {
     let hz = clk_tck();
     let bytes_per_page = page_size();
-    let mut out = Vec::new();
+    let mut out: Vec<ProcSample> = Vec::new();
+    let mut unreadable = None;
 
     for entry in std::fs::read_dir("/proc")? {
         let entry = entry?;
@@ -300,15 +421,29 @@ fn sample_processes(prefix: &str, source: ProcessMemorySource) -> std::io::Resul
             continue;
         };
 
-        let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
-            continue;
+        let comm = match std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+            Ok(comm) => comm,
+            Err(error) => {
+                // Gone since the listing, or hidden from this user (`hidepid`).
+                if error.kind() != std::io::ErrorKind::NotFound
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    unreadable = Some(error);
+                }
+                continue;
+            }
         };
         if !comm.trim_end().to_ascii_lowercase().starts_with(prefix) {
             continue;
         }
 
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
-        let started = stat.as_deref().and_then(parse_stat_start_ticks);
+        let field = |number| stat.as_deref().and_then(|stat| parse_stat_field(stat, number));
+        let started = field(22);
+        let parent = field(4).and_then(|pid| u32::try_from(pid).ok());
+        let reaped_cpu_seconds = field(16)
+            .zip(field(17))
+            .map(|(user, system)| ticks_to_seconds(user.saturating_add(system), hz));
         let cpu_seconds = stat
             .as_deref()
             .and_then(parse_stat_cpu_ticks)
@@ -322,8 +457,39 @@ fn sample_processes(prefix: &str, source: ProcessMemorySource) -> std::io::Resul
             continue;
         }
 
-        out.push(ProcSample { pid, started, cpu_seconds, mem_bytes });
+        out.push(ProcSample {
+            pid,
+            started,
+            parent,
+            cpu_seconds,
+            reaped_cpu_seconds,
+            mem_bytes,
+        });
     }
+
+    if out.is_empty()
+        && let Some(error) = unreadable
+    {
+        return Err(error);
+    }
+
+    // A process that was read before its parent and exited in between would count twice: by
+    // itself, and in what the parent accumulated.
+    let position: HashMap<u32, usize> = out
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| (sample.pid, index))
+        .collect();
+    let mut index = 0;
+    out.retain(|sample| {
+        let read_before_parent = sample
+            .parent
+            .and_then(|parent| position.get(&parent))
+            .is_some_and(|parent| *parent > index);
+        index += 1;
+        !read_before_parent
+            || std::fs::read_to_string(format!("/proc/{}/stat", sample.pid)).is_ok()
+    });
 
     Ok(out)
 }
@@ -368,6 +534,8 @@ fn sample_processes(
         out.push(ProcSample {
             pid: pid.as_u32(),
             started: Some(process.start_time()),
+            parent: process.parent().map(sysinfo::Pid::as_u32),
+            reaped_cpu_seconds: None,
             // accumulated_cpu_time() is in CPU-milliseconds.
             cpu_seconds: Some(ticks_to_seconds(process.accumulated_cpu_time(), 1000.0)),
             mem_bytes: Some(process.memory()),
@@ -397,7 +565,7 @@ pub struct ProcessGroupCollector {
     /// there rather than genuinely dead.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     memory_source: ProcessMemorySource,
-    /// Last observed cumulative CPU seconds per live PID, used to accumulate a
+    /// CPU accounting of the previous sample, used to accumulate a
     /// monotonic group counter across process churn.
     ///
     /// Held across the whole sample-and-publish sequence. The outer `sample_slot` prevents
@@ -517,7 +685,8 @@ impl ProcessGroupCollector {
     /// pass could have produced.
     ///
     /// What could not be read is not published: no count and no memory when the processes
-    /// could not be listed, and no memory or CPU time when one of them is missing in the total.
+    /// could not be listed, and no memory or CPU time when one of them is missing in the total
+    /// or when there is none.
     fn collect_stats_with(&self, sample: impl FnOnce() -> std::io::Result<Vec<ProcSample>>) {
         if !SUPPORTED {
             if !self.unsupported_warned.swap(true, Ordering::Relaxed) {
@@ -552,37 +721,19 @@ impl ProcessGroupCollector {
             }
         };
 
-        let mut mem_total = Some(0_u64);
-        let mut cpu_complete = true;
-        let mut baselines = HashMap::with_capacity(samples.len());
-
-        for sample in &samples {
-            // The baseline of an earlier process with the same PID does not count. A process
-            // without a baseline adds nothing yet, and the total never decreases.
-            let previous = prev.baselines.get(&sample.pid).copied();
-            if let Some(cpu_seconds) = sample.cpu_seconds {
-                if let Some((started, baseline)) = previous
-                    && started == sample.started
-                    && cpu_seconds >= baseline
-                {
-                    prev.total += cpu_seconds - baseline;
-                }
-                baselines.insert(sample.pid, (sample.started, cpu_seconds));
-            } else {
-                // Unknown, not 0: that would be a reset, and the next reading would add
-                // everything the process ever used.
-                cpu_complete = false;
-                if let Some(previous) = previous {
-                    baselines.insert(sample.pid, previous);
-                }
-            }
-            mem_total = mem_total
-                .zip(sample.mem_bytes)
-                .map(|(total, bytes)| total.saturating_add(bytes));
-        }
-
+        prev.advance(&samples);
+        // Without a process there is nothing to measure. The exporter may run on another host
+        // or in another PID namespace, where 0 would read as an idle server.
+        let cpu_complete =
+            !samples.is_empty() && samples.iter().all(|sample| sample.cpu_seconds.is_some());
+        let mem_total = if samples.is_empty() {
+            None
+        } else {
+            samples.iter().try_fold(0_u64, |total, sample| {
+                sample.mem_bytes.map(|bytes| total.saturating_add(bytes))
+            })
+        };
         let count = i64::try_from(samples.len()).unwrap_or(i64::MAX);
-        prev.baselines = baselines;
 
         // A counter that stands still reads as "no CPU used", so an incomplete one is removed.
         // It comes back with its total, and the rate over the gap is right again.
@@ -789,7 +940,9 @@ mod tests {
                 Ok(vec![ProcSample {
                     pid: 1,
                     started: Some(1),
+                    parent: None,
                     cpu_seconds: Some(cpu),
+                    reaped_cpu_seconds: Some(0.0),
                     mem_bytes: Some(0),
                 }])
             })
@@ -860,8 +1013,22 @@ mod tests {
         }
         let process = |started, cpu_seconds, mem_bytes| {
             Ok(vec![
-                ProcSample { pid: 1, started, cpu_seconds, mem_bytes },
-                ProcSample { pid: 2, started: Some(1), cpu_seconds: Some(1.0), mem_bytes: Some(10) },
+                ProcSample {
+                    pid: 1,
+                    started,
+                    parent: None,
+                    cpu_seconds,
+                    reaped_cpu_seconds: cpu_seconds.map(|_| 0.0),
+                    mem_bytes,
+                },
+                ProcSample {
+                    pid: 2,
+                    started: Some(1),
+                    parent: None,
+                    cpu_seconds: Some(1.0),
+                    reaped_cpu_seconds: Some(0.0),
+                    mem_bytes: Some(10),
+                },
             ])
         };
         let collector = ProcessGroupCollector::new();
@@ -895,12 +1062,87 @@ mod tests {
         cpu_is(5.0);
     }
 
+    /// No process says "nothing to measure", not "an idle server".
     #[cfg(target_os = "linux")]
     #[test]
-    fn parse_stat_start_ticks_reads_field_22() {
-        let stat = "1234 (pg pool) S 1 1 1 0 -1 0 0 0 0 0 100 50 0 0 20 0 1 0 98765 0";
-        assert_eq!(parse_stat_start_ticks(stat), Some(98765));
-        assert_eq!(parse_stat_start_ticks("1234 (postgres) S 1 1"), None);
+    fn an_empty_group_has_a_count_but_no_cpu_and_memory() {
+        use prometheus::core::Collector as _;
+        let collector = ProcessGroupCollector::new();
+        collector.collect_stats_with(|| Ok(Vec::new()));
+        let series = |families: Vec<prometheus::proto::MetricFamily>| {
+            families.iter().map(|family| family.get_metric().len()).sum::<usize>()
+        };
+        assert_eq!(series(collector.cpu_seconds.collect()), 0);
+        assert_eq!(series(collector.memory_bytes.collect()), 0);
+        assert_eq!(series(collector.proc_count.collect()), 1);
+    }
+
+    /// Sessions and parallel workers that start or end between two samples.
+    #[test]
+    fn short_lived_processes_are_counted_once() {
+        // PID, parent, own CPU time, CPU time of exited children. The start time is the PID.
+        let sample = |processes: &[(u32, u32, f64, Option<f64>)]| -> Vec<ProcSample> {
+            processes
+                .iter()
+                .map(|(pid, parent, cpu, reaped)| ProcSample {
+                    pid: *pid,
+                    started: Some(u64::from(*pid)),
+                    parent: Some(*parent),
+                    cpu_seconds: Some(*cpu),
+                    reaped_cpu_seconds: *reaped,
+                    mem_bytes: Some(0),
+                })
+                .collect()
+        };
+        let mut state = CpuState::default();
+        let mut step = |processes: &[(u32, u32, f64, Option<f64>)], expected: f64, what: &str| {
+            state.advance(&sample(processes));
+            assert!(
+                (state.total - expected).abs() < 1e-9,
+                "{what}: expected {expected}, counted {}",
+                state.total
+            );
+        };
+
+        let zero = Some(0.0);
+        step(&[(10, 1, 5.0, Some(1000.0)), (11, 10, 100.0, zero)], 0.0, "a server with a past");
+        step(
+            &[(10, 1, 6.0, Some(1000.0)), (11, 10, 102.0, zero), (12, 10, 4.0, zero)],
+            7.0,
+            "a new session counts from its start",
+        );
+        step(
+            &[(10, 1, 6.0, Some(1003.0)), (11, 10, 102.0, zero), (12, 10, 4.0, zero)],
+            10.0,
+            "a session that was never seen",
+        );
+        step(
+            &[(10, 1, 6.0, Some(1108.0)), (12, 10, 4.0, zero)],
+            13.0,
+            "session 11 used 3 more seconds before it ended",
+        );
+        step(&[(10, 1, 6.0, Some(1108.0))], 13.0, "session 12 is gone but not reaped yet");
+        step(&[(10, 1, 6.0, Some(1113.0))], 14.0, "session 12 used 1 more second");
+        step(&[(20, 1, 9.0, Some(50.0))], 14.0, "another server, with a past");
+
+        // Without the CPU time of exited children (FreeBSD) nothing is left waiting.
+        let mut state = CpuState::default();
+        state.advance(&sample(&[(10, 1, 5.0, None), (11, 10, 1.0, None)]));
+        state.advance(&sample(&[(10, 1, 5.0, None), (12, 10, 2.0, None)]));
+        assert!((state.total - 2.0).abs() < 1e-9);
+        assert!(state.exited.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parse_stat_field_counts_from_one_like_proc() {
+        let stat = "1234 (pg pool) S 77 1 1 0 -1 0 0 0 0 0 100 50 30 20 20 0 1 0 98765 0";
+        assert_eq!(parse_stat_field(stat, 4), Some(77));
+        assert_eq!(parse_stat_field(stat, 16), Some(30));
+        assert_eq!(parse_stat_field(stat, 17), Some(20));
+        assert_eq!(parse_stat_field(stat, 22), Some(98765));
+        assert_eq!(parse_stat_field(stat, 2), None);
+        assert_eq!(parse_stat_field("1234 (postgres) S 1 1", 22), None);
     }
 
     #[cfg(target_os = "linux")]

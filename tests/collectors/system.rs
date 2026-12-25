@@ -157,9 +157,17 @@ async fn test_system_process_group_metrics() -> Result<()> {
             family_is_populated(&registry, "pg_system_process_group_count"),
             "process count series should always be set on Linux/FreeBSD"
         );
-        assert!(
+        let processes: f64 = registry
+            .gather()
+            .iter()
+            .filter(|family| family.name() == "pg_system_process_group_count")
+            .flat_map(prometheus::proto::MetricFamily::get_metric)
+            .map(|metric| metric.get_gauge().value())
+            .sum();
+        assert_eq!(
             family_is_populated(&registry, "pg_system_process_group_memory_bytes"),
-            "process-group memory series should always be set on Linux/FreeBSD"
+            processes > 0.0,
+            "there is a memory series exactly when there are processes ({processes})"
         );
 
         for fam in registry.gather() {
