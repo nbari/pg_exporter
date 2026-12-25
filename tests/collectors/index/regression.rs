@@ -213,3 +213,43 @@ async fn test_index_collectors_cover_multiple_databases() -> Result<()> {
     db_b.cleanup().await?;
     Ok(())
 }
+
+/// Without `track_counts` an index that is in use has `idx_scan = 0` as well, so nothing can
+/// be said about unused indexes in that database.
+#[tokio::test]
+async fn test_unused_indexes_are_unknown_without_track_counts() -> Result<()> {
+    let test_db = common::IsolatedTestDatabase::new("idx_track_counts").await?;
+    let dbname = test_db.database_name().to_string();
+    for statement in [
+        "CREATE TABLE uncounted (val bigint)".to_string(),
+        "CREATE INDEX uncounted_val_idx ON uncounted (val)".to_string(),
+        format!("ALTER DATABASE \"{dbname}\" SET track_counts = off"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(test_db.pool())
+            .await?;
+    }
+
+    let pool = common::create_test_pool().await?;
+    let registry = Registry::new();
+    let collector = IndexCollector::new();
+    collector.register_metrics(&registry)?;
+    collector.collect(&pool).await?;
+    let families = registry.gather();
+    pool.close().await;
+    test_db.cleanup().await?;
+
+    for metric in ["pg_index_unused_count", "pg_index_unused_size_bytes"] {
+        assert_eq!(
+            gauge_for_datname(&families, metric, &dbname),
+            None,
+            "{metric}"
+        );
+    }
+    assert_eq!(
+        gauge_for_datname(&families, "pg_index_valid", &dbname),
+        Some(1.0),
+        "the database itself must still be collected"
+    );
+    Ok(())
+}

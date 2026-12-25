@@ -41,10 +41,14 @@ const INDEX_QUERY: &str = r"
         COALESCE(SUM(indisvalid::int), 0)::bigint AS valid_count,
         COALESCE(SUM(idx_blks_read), 0)::bigint AS total_idx_blks_read,
         COALESCE(SUM(idx_blks_hit), 0)::bigint AS total_idx_blks_hit,
-        (COUNT(*) FILTER (WHERE idx_scan = 0 AND NOT indisprimary AND NOT indisunique))::bigint AS unused_count,
-        COALESCE(SUM(index_size_bytes) FILTER (
-            WHERE idx_scan = 0 AND NOT indisprimary AND NOT indisunique
-        ), 0)::bigint AS unused_size_bytes,
+        CASE WHEN current_setting('track_counts')::boolean THEN
+            (COUNT(*) FILTER (WHERE idx_scan = 0 AND NOT indisprimary AND NOT indisunique))::bigint
+        END AS unused_count,
+        CASE WHEN current_setting('track_counts')::boolean THEN
+            COALESCE(SUM(index_size_bytes) FILTER (
+                WHERE idx_scan = 0 AND NOT indisprimary AND NOT indisunique
+            ), 0)::bigint
+        END AS unused_size_bytes,
         (
             SELECT COUNT(*)::bigint
             FROM pg_index i

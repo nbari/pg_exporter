@@ -32,6 +32,8 @@ use tracing::debug;
 /// - Primary key and unique constraint indexes should NOT be dropped even if unused
 /// - Foreign key indexes with `idx_scan` = 0 may still be critical for referential integrity
 /// - Check `pg_stat_user_indexes`.`idx_scan` over time; new indexes may start at zero
+/// - With `track_counts = off` no scan is counted, so the unused metrics have no series. The
+///   exporter cannot see the setting when it is only turned off for another role
 #[derive(Clone)]
 pub(super) struct UnusedIndexMetrics {
     unused_count: GaugeVec,
@@ -52,7 +54,7 @@ const UNUSED_INDEX_LABELS: [&str; 1] = ["datname"];
 pub(super) const UNUSED_INDEX_QUERY: &str = r"
     SELECT
         current_database() AS datname,
-        (
+        CASE WHEN current_setting('track_counts')::boolean THEN (
             SELECT COUNT(*)::bigint
             FROM pg_stat_user_indexes s
             JOIN pg_index i ON s.indexrelid = i.indexrelid
@@ -60,8 +62,8 @@ pub(super) const UNUSED_INDEX_QUERY: &str = r"
               AND NOT i.indisprimary
               AND NOT i.indisunique
               AND s.schemaname NOT IN ('pg_catalog', 'information_schema')
-        ) AS unused_count,
-        (
+        ) END AS unused_count,
+        CASE WHEN current_setting('track_counts')::boolean THEN (
             SELECT COALESCE(SUM(pg_relation_size(s.indexrelid)), 0)::bigint
             FROM pg_stat_user_indexes s
             JOIN pg_index i ON s.indexrelid = i.indexrelid
@@ -69,7 +71,7 @@ pub(super) const UNUSED_INDEX_QUERY: &str = r"
               AND NOT i.indisprimary
               AND NOT i.indisunique
               AND s.schemaname NOT IN ('pg_catalog', 'information_schema')
-        ) AS unused_size_bytes,
+        ) END AS unused_size_bytes,
         (
             SELECT COUNT(*)::bigint
             FROM pg_index i
@@ -83,8 +85,9 @@ pub(super) const UNUSED_INDEX_QUERY: &str = r"
 #[derive(Clone, Debug)]
 pub(super) struct UnusedIndexSample {
     datname: String,
-    unused_count: i64,
-    unused_size_bytes: i64,
+    /// `None` when the server does not count index scans (`track_counts = off`).
+    unused_count: Option<i64>,
+    unused_size_bytes: Option<i64>,
     invalid_count: i64,
 }
 
@@ -136,9 +139,9 @@ impl UnusedIndexMetrics {
             datname: row
                 .try_get::<Option<String>, _>("datname")?
                 .unwrap_or_else(|| "[unknown]".to_string()),
-            unused_count: row.try_get("unused_count").unwrap_or(0),
-            unused_size_bytes: row.try_get("unused_size_bytes").unwrap_or(0),
-            invalid_count: row.try_get("invalid_count").unwrap_or(0),
+            unused_count: row.try_get("unused_count")?,
+            unused_size_bytes: row.try_get("unused_size_bytes")?,
+            invalid_count: row.try_get("invalid_count")?,
         })
     }
 }
@@ -156,19 +159,21 @@ impl UnusedIndexMetrics {
 
         for sample in all_samples {
             let labels = [sample.datname.as_str()];
-            self.unused_count
-                .with_label_values(&labels)
-                .set(i64_to_f64(sample.unused_count));
-            self.unused_size_bytes
-                .with_label_values(&labels)
-                .set(i64_to_f64(sample.unused_size_bytes));
+            for (metric, value) in [
+                (&self.unused_count, sample.unused_count),
+                (&self.unused_size_bytes, sample.unused_size_bytes),
+            ] {
+                if let Some(value) = value {
+                    metric.with_label_values(&labels).set(i64_to_f64(value));
+                }
+            }
             self.invalid_count
                 .with_label_values(&labels)
                 .set(i64_to_f64(sample.invalid_count));
 
             debug!(
                 datname = %sample.datname,
-                unused_count = sample.unused_count,
+                unused_count = ?sample.unused_count,
                 invalid_count = sample.invalid_count,
                 "updated pg_index unused metrics"
             );
