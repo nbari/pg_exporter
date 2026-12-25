@@ -11,13 +11,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Replication: `pg_replication_slots_wal_status` reports the `wal_status` of every
   replication slot as a label, so an alert can catch a slot in `unreserved` before its
-  WAL is removed, or in `lost` afterwards.
+  WAL is removed, or in `lost` afterwards
+  ([#62](https://github.com/nbari/pg_exporter/pull/62), thanks @nexterday).
+- Vacuum: `pg_vacuum_database_multixact_age`, `pg_vacuum_multixact_freeze_max_age` and
+  `pg_vacuum_database_multixact_age_pct_of_max`. Multixact IDs wrap around independently of
+  transaction IDs, and their age was not measured. The age does not show how full the
+  multixact member space is, which can run out earlier before PostgreSQL 19.
+- Dashboard: panels for the WAL status of every replication slot, the WAL each slot retains,
+  and the multixact age. A lost slot was not visible on the dashboard.
+
+### Changed
+
+- Replication: `pg_stat_replication_pg_wal_lsn_diff`, `_pg_current_wal_lsn_bytes` and
+  `_reply_time` have two more labels, `slot_name` and `pid`, like in `postgres_exporter`.
+  Queries that match on the exact label set need `max without (slot_name, pid) (...)`.
+- `pg_stat_checkpointer_write_time_seconds_total` and `_sync_time_seconds_total` are in
+  seconds, as their names say. They were in milliseconds: remove a `/ 1000` from your own
+  queries. The first scrape after the upgrade looks like a counter reset.
+- Activity and TLS: for a role without `pg_monitor`, which cannot see the sessions of other
+  roles, the connection, wait event, long-running query and TLS connection metrics have no series,
+  and a warning is logged. Most were 0, so a server that ran out of connections looked idle.
+  `pg_stat_activity_max_connections` is still there. `--collector.statements` also warns, as
+  it can then only rank the role's own statements.
+- Statements: the statements with the most calls, the highest mean time and the most WAL are
+  exported too, not only those with the most total time or temporary files. The dashboard
+  ranks by them, and could miss a cheap statement that runs very often. There are now up to
+  `5 x --statements.top-n` series per metric instead of `2 x`.
+- Index: `pg_index_unused_count` and `pg_index_unused_size_bytes` have no series for a
+  database with `track_counts = off`, where every index looks unused.
+- TLS: `pg_ssl_connection_bits_avg` has no series when there is no TLS connection. It was 0.
+- Dependencies updated to their latest releases, among them `tokio` 1.55.0, `rustix` 1.1.7,
+  `thiserror` 2.0.24 and `uuid` 1.30.0.
 
 ### Fixed
 
 - Replication: `pg_replication_slots_pg_wal_lsn_diff` reported 0, the value of a slot that
   is fully caught up, for a slot invalidated by `max_slot_wal_keep_size`. Such a slot has
-  no lag series now. Alert on `pg_replication_slots_wal_status{wal_status="lost"}` instead.
+  no lag series now. Alert on `pg_replication_slots_wal_status{wal_status="lost"}` instead
+  ([#62](https://github.com/nbari/pg_exporter/pull/62), thanks @nexterday).
+- Replication: standbys with the same `application_name`, `client_addr` and `state` overwrote
+  each other in `pg_stat_replication_*`, so one that was caught up could hide one that was
+  far behind. `walreceiver` is the default name, so this did not take an unusual setup.
+- Replication: `pg_stat_replication_pg_wal_lsn_diff` and `_reply_time` reported 0 when
+  PostgreSQL does not know the value, for example for `pg_receivewal` or without
+  `pg_monitor`. There is no series now.
+- Replication: `pg_replication_lag_seconds` and `pg_replication_last_replay_seconds` reported
+  0 on a standby that had not replayed a transaction yet, however far behind it was. There
+  is no series now until the lag is known.
+- Replication: `pg_replication_lag_seconds` was 0 on a standby that had lost its primary, as
+  long as it had replayed everything it received. It is 0 only while a WAL receiver is
+  streaming now; otherwise it is the age of the last replayed transaction, which keeps
+  growing. This also applies to a standby that only restores archived WAL. The collector's
+  README names two cases a standby cannot detect by itself.
+- Replication: slots on a standby that only restores archived WAL reported 0 in
+  `pg_replication_slots_pg_wal_lsn_diff`, whatever they retained. The lag of a standby that
+  is fed by such a standby was missing in `pg_stat_replication_pg_wal_lsn_diff`.
+- System: a process whose memory could not be read counted as 0 in
+  `pg_system_process_group_memory_bytes`, and an unreadable `/proc` as no process at all.
+  There is no series in these cases, and none for the CPU time while it is incomplete. An
+  unreadable CPU time, or a new process with the PID of an old one, could add all the time a
+  process had ever used to `pg_system_process_group_cpu_seconds_total`.
+- Locks: `pg_longest_blocked_seconds` counted from the start of the blocked statement. It
+  counts from the moment the wait for the lock began.
+- Vacuum: the `pg_vacuum_database_freeze_age_*` metrics left out templates and databases
+  that do not accept connections, although any of them can bring the cluster to a
+  wraparound stop. Databases named in `--exclude-databases` are still left out, and so is
+  what an interrupted `DROP DATABASE` left behind. The dashboard panel shows the templates.
+- Dashboard: the "Data Checksums" and "Collector Health Timeline" panels show the names of
+  their states instead of a number such as `1+`.
+- Dashboard: averages and ratios divided by at least one event per second, so they were too
+  low on a quiet server: one fsync of 0.5 s per minute showed as 0.008 s, and a perfect SLRU
+  hit ratio could show as 20%. This affected the average checkpoint time, the I/O latency
+  panels, the FPI ratio, and the buffer and SLRU cache hit ratios. They show no value now
+  when nothing happened, and the average checkpoint time covers the last hour.
 
 ## [0.25.1] - 2026-12-19
 
