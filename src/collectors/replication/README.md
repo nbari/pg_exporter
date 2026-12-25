@@ -17,18 +17,34 @@ The replication collector provides four sub-collectors:
 
 Compatible with `postgres_exporter` pg_replication namespace:
 
-- `pg_replication_lag_seconds` - Replication lag behind primary in seconds
+- `pg_replication_lag_seconds` - Replication lag behind primary in seconds: 0 while the
+  standby streams and has replayed everything it received, otherwise the age of the last
+  replayed transaction. A standby that is cut off from its primary, or that only restores
+  archived WAL, therefore shows a growing lag, also when the primary is idle. There is no
+  series while a standby has WAL left to replay but has not replayed a transaction yet:
+  without a replay timestamp the lag is unknown. `pg_stat_replication_pg_wal_lsn_diff` on
+  the primary shows it in bytes.
+  The standby only knows what its sender tells it, so two cases still read 0: a cascading
+  standby whose upstream is cut off (monitor every server of a cascade; the upstream shows
+  the lag), and a sender that hangs, until `wal_receiver_timeout` ends the connection.
 - `pg_replication_is_replica` - Whether server is replica (1) or primary (0)
-- `pg_replication_last_replay_seconds` - Age of last transaction replay in seconds
+- `pg_replication_last_replay_seconds` - Age of last transaction replay in seconds; no
+  series on a standby that has not replayed a transaction yet
 
 ### pg_stat_replication (primary servers)
 
-Labels: `application_name`, `client_addr`, `state`
+Labels: `application_name`, `client_addr`, `state`, `slot_name` (empty without a slot) and
+`pid` of the WAL sender. The `pid` keeps standbys with the same name and address apart, and
+changes when a standby reconnects; aggregate it away in long-range queries, for example
+`max without (pid) (...)`. `pg_stat_replication_slots` has only `application_name` and `state`.
 
 - `pg_stat_replication_pg_current_wal_lsn_bytes` - Current WAL LSN on primary in bytes
-- `pg_stat_replication_pg_wal_lsn_diff` - Lag in bytes between primary WAL LSN and replica replay LSN
-- `pg_stat_replication_reply_time` - Time since last reply from replica in seconds
-- `pg_stat_replication_slots` - Number of replication slots by application and state
+- `pg_stat_replication_pg_wal_lsn_diff` - Lag in bytes between primary WAL LSN and replica replay LSN.
+  No series when `replay_lsn` is unknown: for a client that does not replay, such as
+  `pg_receivewal` or a base backup, and when the exporter role lacks `pg_monitor`
+- `pg_stat_replication_reply_time` - Time since last reply from replica in seconds; no series
+  before the first reply or without `pg_monitor`
+- `pg_stat_replication_slots` - Number of replication connections by application and state
 
 ### pg_replication_slots
 

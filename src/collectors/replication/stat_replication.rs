@@ -3,13 +3,14 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 use prometheus::{GaugeVec, Opts, Registry};
 use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
 use tracing::{debug, info_span, instrument};
 use tracing_futures::Instrument as _;
 
 /// Tracks `pg_stat_replication` metrics for primary servers
 /// Compatible with `postgres_exporter`'s `pg_stat_replication` namespace
 ///
-/// Metrics (all with labels: `application_name`, `client_addr`, `state`):
+/// Metrics (all with labels: `application_name`, `client_addr`, `state`, `slot_name`, `pid`):
 /// - `pg_stat_replication_pg_current_wal_lsn_bytes`
 /// - `pg_stat_replication_pg_wal_lsn_diff`
 /// - `pg_stat_replication_reply_time`
@@ -39,7 +40,9 @@ impl StatReplicationCollector {
     #[must_use]
     #[allow(clippy::expect_used)]
     pub fn new() -> Self {
-        let labels = &["application_name", "client_addr", "state"];
+        // `pid` tells two standbys apart that share a name and an address. Without it the
+        // rows overwrote each other, and one caught-up standby hid one that lags.
+        let labels = &["application_name", "client_addr", "state", "slot_name", "pid"];
 
         let current_wal_lsn_bytes = GaugeVec::new(
             Opts::new(
@@ -126,9 +129,11 @@ impl Collector for StatReplicationCollector {
             let rows = sqlx::query(
                 r"
                 SELECT
-                    application_name,
-                    COALESCE(client_addr::text, '') AS client_addr,
-                    state,
+                    r.application_name,
+                    COALESCE(r.client_addr::text, '') AS client_addr,
+                    r.state,
+                    COALESCE(s.slot_name::text, '') AS slot_name,
+                    COALESCE(r.pid::text, '') AS pid,
                     (CASE pg_is_in_recovery() 
                         WHEN 't' THEN pg_last_wal_receive_lsn() 
                         ELSE pg_current_wal_lsn() 
@@ -138,11 +143,12 @@ impl Collector for StatReplicationCollector {
                         ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), pg_lsn('0/0'))::float 
                     END) AS pg_current_wal_lsn_bytes,
                     (CASE pg_is_in_recovery() 
-                        WHEN 't' THEN pg_wal_lsn_diff(pg_last_wal_receive_lsn(), replay_lsn)::float 
-                        ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)::float 
+                        WHEN 't' THEN pg_wal_lsn_diff(pg_last_wal_receive_lsn(), r.replay_lsn)::float 
+                        ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), r.replay_lsn)::float 
                     END) AS pg_wal_lsn_diff,
-                    EXTRACT(EPOCH FROM (now() - reply_time))::double precision AS reply_time_seconds
-                FROM pg_stat_replication
+                    EXTRACT(EPOCH FROM (now() - r.reply_time))::double precision AS reply_time_seconds
+                FROM pg_stat_replication r
+                LEFT JOIN pg_replication_slots s ON s.active_pid = r.pid
                 ",
             )
             .fetch_all(pool)
@@ -155,54 +161,59 @@ impl Collector for StatReplicationCollector {
             self.reply_time.reset();
             self.slots.reset();
 
-            // Track seen combinations for slot counting
-            let mut slot_counts: std::collections::HashMap<(String, String), i64> =
-                std::collections::HashMap::new();
+            // Connections by application and state. A connection that holds several temporary
+            // slots has a row for each of them, and still counts once.
+            let mut connections: HashMap<(String, String), HashSet<String>> = HashMap::new();
 
             for row in &rows {
                 let app_name: String = row.try_get("application_name").unwrap_or_default();
                 let client_addr: String = row.try_get("client_addr").unwrap_or_default();
                 let state: String = row.try_get("state").unwrap_or_default();
-                let current_wal_bytes: f64 = row.try_get("pg_current_wal_lsn_bytes").unwrap_or(0.0);
-                let lsn_diff: f64 = row.try_get("pg_wal_lsn_diff").unwrap_or(0.0);
-                // `reply_time` is NULL until the standby sends its first reply; that is the
-                // only case reported as 0. `EXTRACT` returns `numeric` since PostgreSQL 14,
-                // so without the cast above the `f64` decode failed and published 0 always.
-                let reply_time: f64 = row
-                    .try_get::<Option<f64>, _>("reply_time_seconds")?
-                    .unwrap_or(0.0);
+                let slot_name: String = row.try_get("slot_name")?;
+                let pid: String = row.try_get("pid")?;
+                let labels = [&app_name, &client_addr, &state, &slot_name, &pid];
 
-                self.current_wal_lsn_bytes
-                    .with_label_values(&[&app_name, &client_addr, &state])
-                    .set(current_wal_bytes);
+                // NULL is "unknown", and is left out: as 0 it would read as "caught up" or
+                // "replied just now". `replay_lsn` is NULL for a client that does not replay
+                // (`pg_receivewal`, a base backup), `reply_time` until the first reply, and
+                // both for a role that may not read the statistics of other users. A decode
+                // failure is an error for the same reason.
+                let current_wal_bytes: Option<f64> = row.try_get("pg_current_wal_lsn_bytes")?;
+                let lsn_diff: Option<f64> = row.try_get("pg_wal_lsn_diff")?;
+                let reply_time: Option<f64> = row.try_get("reply_time_seconds")?;
 
-                self.wal_lsn_diff
-                    .with_label_values(&[&app_name, &client_addr, &state])
-                    .set(lsn_diff);
+                for (metric, value) in [
+                    (&self.current_wal_lsn_bytes, current_wal_bytes),
+                    (&self.wal_lsn_diff, lsn_diff),
+                    (&self.reply_time, reply_time),
+                ] {
+                    if let Some(value) = value {
+                        metric.with_label_values(&labels).set(value);
+                    }
+                }
 
-                self.reply_time
-                    .with_label_values(&[&app_name, &client_addr, &state])
-                    .set(reply_time);
-
-                // Count slots
-                let key = (app_name.clone(), state.clone());
-                *slot_counts.entry(key).or_insert(0) += 1;
+                connections
+                    .entry((app_name.clone(), state.clone()))
+                    .or_default()
+                    .insert(pid.clone());
 
                 debug!(
                     application_name = %app_name,
                     client_addr = %client_addr,
                     state = %state,
-                    wal_lsn_diff = lsn_diff,
-                    reply_time_seconds = reply_time,
+                    slot_name = %slot_name,
+                    pid = %pid,
+                    wal_lsn_diff = ?lsn_diff,
+                    reply_time_seconds = ?reply_time,
                     "collected pg_stat_replication metric"
                 );
             }
 
             // Set slot counts
-            for ((app_name, state), count) in slot_counts {
+            for ((app_name, state), pids) in connections {
                 self.slots
                     .with_label_values(&[&app_name, &state])
-                    .set(i64_to_f64(count));
+                    .set(i64_to_f64(i64::try_from(pids.len()).unwrap_or(i64::MAX)));
             }
 
             debug!(

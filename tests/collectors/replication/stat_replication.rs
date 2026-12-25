@@ -67,6 +67,8 @@ async fn test_stat_replication_collector_metrics_have_labels() -> Result<()> {
                 assert!(labels.contains(&"application_name"));
                 assert!(labels.contains(&"client_addr"));
                 assert!(labels.contains(&"state"));
+                assert!(labels.contains(&"slot_name"));
+                assert!(labels.contains(&"pid"));
             }
         }
     }

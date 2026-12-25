@@ -1,7 +1,7 @@
-use crate::collectors::{Collected, Collector};
+use crate::collectors::{Collected, Collector, NO_LABELS};
 use anyhow::Result;
 use futures::future::BoxFuture;
-use prometheus::{Gauge, Opts, Registry};
+use prometheus::{Gauge, GaugeVec, Opts, Registry};
 use sqlx::{PgPool, Row};
 use tracing::{debug, info_span, instrument};
 use tracing_futures::Instrument as _;
@@ -13,11 +13,14 @@ use tracing_futures::Instrument as _;
 /// - `pg_replication_lag_seconds` (`Gauge`)
 /// - `pg_replication_is_replica` (`Gauge`)
 /// - `pg_replication_last_replay_seconds` (`Gauge`)
+///
+/// The two ages are zero-label vectors so that they can be **absent**: a standby that has
+/// not replayed a transaction yet has no replay timestamp to measure from.
 #[derive(Clone)]
 pub struct ReplicaCollector {
-    lag_seconds: Gauge,
+    lag_seconds: GaugeVec,
     is_replica: Gauge,
-    last_replay_seconds: Gauge,
+    last_replay_seconds: GaugeVec,
 }
 
 impl Default for ReplicaCollector {
@@ -35,10 +38,10 @@ impl ReplicaCollector {
     #[must_use]
     #[allow(clippy::expect_used)]
     pub fn new() -> Self {
-        let lag_seconds = Gauge::with_opts(Opts::new(
+        let lag_seconds = GaugeVec::new(Opts::new(
             "pg_replication_lag_seconds",
             "Replication lag behind primary in seconds",
-        ))
+        ), &NO_LABELS)
         .expect("Failed to create pg_replication_lag_seconds");
 
         let is_replica = Gauge::with_opts(Opts::new(
@@ -47,10 +50,10 @@ impl ReplicaCollector {
         ))
         .expect("Failed to create pg_replication_is_replica");
 
-        let last_replay_seconds = Gauge::with_opts(Opts::new(
+        let last_replay_seconds = GaugeVec::new(Opts::new(
             "pg_replication_last_replay_seconds",
             "Age of last transaction replay in seconds",
-        ))
+        ), &NO_LABELS)
         .expect("Failed to create pg_replication_last_replay_seconds");
 
         Self {
@@ -93,53 +96,75 @@ impl Collector for ReplicaCollector {
                 db.system = "postgresql",
                 db.operation = "SELECT",
                 db.statement = "SELECT replication lag and replica status",
-                db.sql.table = "pg_is_in_recovery, pg_last_wal_receive_lsn, pg_last_wal_replay_lsn, pg_last_xact_replay_timestamp"
+                db.sql.table = "pg_is_in_recovery, pg_last_wal_receive_lsn, pg_last_wal_replay_lsn, pg_last_xact_replay_timestamp, pg_stat_wal_receiver"
             );
 
-            // Query compatible with postgres_exporter
+            // Differs from postgres_exporter where that would report a lag of 0 for a
+            // standby that is, or may be, behind:
+            // - Having replayed everything it received only means "caught up" while the
+            //   standby still receives. One that is cut off from its primary has replayed
+            //   everything too, so without a streaming WAL receiver the lag is the age of
+            //   the last replayed transaction. `status` is NULL for a role without
+            //   `pg_monitor`; the receiver process is there, so that counts as streaming.
+            // - `GREATEST` ignores NULL, so a standby without a replay timestamp needs the
+            //   `CASE` to answer NULL.
+            // - A restarted WAL receiver starts at the beginning of a segment, so for a while
+            //   the receive LSN is behind the replay LSN, whether the standby is caught up or
+            //   not. `latest_end_lsn`, the position the sender announced, tells them apart.
             let row = sqlx::query(
                 r"
                 SELECT
                     CASE
                         WHEN NOT pg_is_in_recovery() THEN 0::double precision
-                        WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() THEN 0::double precision
-                        ELSE COALESCE(
-                            GREATEST(
-                                0::double precision,
-                                EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::double precision
-                            ),
-                            0::double precision
+                        WHEN EXISTS (
+                            SELECT 1
+                            FROM pg_stat_wal_receiver
+                            WHERE COALESCE(status, 'streaming') = 'streaming'
+                              AND pg_last_wal_replay_lsn()
+                                  >= GREATEST(pg_last_wal_receive_lsn(), latest_end_lsn)
+                        ) THEN 0::double precision
+                        WHEN pg_last_xact_replay_timestamp() IS NULL THEN NULL
+                        ELSE GREATEST(
+                            0::double precision,
+                            EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::double precision
                         )
                     END AS lag,
                     CASE
                         WHEN pg_is_in_recovery() THEN 1
                         ELSE 0
                     END AS is_replica,
-                    COALESCE(
-                        GREATEST(
+                    CASE
+                        WHEN pg_is_in_recovery() AND pg_last_xact_replay_timestamp() IS NULL THEN NULL
+                        ELSE GREATEST(
                             0::double precision,
                             EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::double precision
-                        ),
-                        0::double precision
-                    ) AS last_replay
+                        )
+                    END AS last_replay
                 ",
             )
             .fetch_one(pool)
             .instrument(query_span)
             .await?;
 
-            let lag: f64 = row.try_get("lag").unwrap_or(0.0);
-            let replica: i32 = row.try_get("is_replica").unwrap_or(0);
-            let last_replay: f64 = row.try_get("last_replay").unwrap_or(0.0);
+            let lag: Option<f64> = row.try_get("lag")?;
+            let replica: i32 = row.try_get("is_replica")?;
+            let last_replay: Option<f64> = row.try_get("last_replay")?;
 
-            self.lag_seconds.set(lag);
             self.is_replica.set(f64::from(replica));
-            self.last_replay_seconds.set(last_replay);
+            for (metric, value) in [
+                (&self.lag_seconds, lag),
+                (&self.last_replay_seconds, last_replay),
+            ] {
+                match value {
+                    Some(value) => metric.with_label_values(&NO_LABELS).set(value),
+                    None => metric.reset(),
+                }
+            }
 
             debug!(
-                lag_seconds = lag,
+                lag_seconds = ?lag,
                 is_replica = replica,
-                last_replay_seconds = last_replay,
+                last_replay_seconds = ?last_replay,
                 "collected replication replica metrics"
             );
 
@@ -147,10 +172,11 @@ impl Collector for ReplicaCollector {
         })
     }
 
-    /// No-op: this collector has no skip path, so it is never settled, and its
-    /// metrics are scalars that cannot be removed while registered.
+    /// Removes the two ages. `pg_replication_is_replica` is a scalar that cannot be
+    /// removed while registered.
     fn reset_metrics(&self) {
-        // Nothing to remove.
+        self.lag_seconds.reset();
+        self.last_replay_seconds.reset();
     }
 }
 
@@ -196,7 +222,7 @@ mod tests {
 
         // On a primary, is_replica should be 0 and lag should be 0.0
         let is_replica_val = collector.is_replica.get();
-        let lag_val = collector.lag_seconds.get();
+        let lag_val = collector.lag_seconds.with_label_values(&NO_LABELS).get();
         #[allow(clippy::float_cmp)]
         {
             if is_replica_val == 0.0 {

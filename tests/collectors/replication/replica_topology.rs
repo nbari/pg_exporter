@@ -269,7 +269,7 @@ async fn receive_and_replay_lsn_equal(pool: &PgPool) -> Result<bool> {
     Ok(equal)
 }
 
-async fn connect_pool_with_retry(host: &str, port: u16) -> Result<PgPool> {
+pub(super) async fn connect_pool_with_retry(host: &str, port: u16) -> Result<PgPool> {
     let dsn = format!("postgresql://postgres:postgres@{host}:{port}/postgres");
     common::test_dsn::ensure_local(&dsn);
     let mut last_error = None;
@@ -732,16 +732,21 @@ async fn assert_broken_and_error_semantics(
         "broken upstream path should still identify node as replica, got {}",
         broken_snapshot.is_replica
     );
+    // Everything received is replayed, which postgres_exporter reports as a lag of 0. But
+    // the primary is gone: nothing says that the standby is still caught up.
     ensure!(
-        broken_snapshot.lag_seconds >= 0.0,
-        "broken upstream path should keep lag metric non-negative sentinel/unknown semantics, got {}",
+        receive_and_replay_lsn_equal(replica_pool).await?,
+        "the standby must have replayed everything, or this does not test the cut-off case"
+    );
+    ensure!(
+        broken_snapshot.lag_seconds > 0.0,
+        "a standby without a WAL receiver must not look caught up, got {}",
         broken_snapshot.lag_seconds
     );
-    ensure_snapshot_matches_query(
-        "broken upstream path semantics",
-        broken_snapshot,
-        query_postgres_exporter_replication(replica_pool).await?,
-    )?;
+    ensure!(
+        (broken_snapshot.lag_seconds - broken_snapshot.last_replay_seconds).abs() < 0.001,
+        "the lag must be the age of the last replayed transaction, got {broken_snapshot:?}"
+    );
 
     drop(replica);
     sleep(Duration::from_secs(1)).await;
