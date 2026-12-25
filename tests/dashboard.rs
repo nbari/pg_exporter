@@ -159,6 +159,11 @@ const VERSION_GATED_PREFIXES: &[(&str, i32, &str)] = &[
         "pg_stat_io was introduced in PostgreSQL 16",
     ),
     (
+        "pg_stat_checkpointer_done_total",
+        180_000,
+        "pg_stat_checkpointer.num_done was introduced in PostgreSQL 18",
+    ),
+    (
         "pg_stat_checkpointer_",
         170_000,
         "pg_stat_checkpointer was introduced in PostgreSQL 17",
@@ -661,13 +666,6 @@ fn repack_candidates_use_one_instant_query_for_bytes_and_ratios() -> Result<()> 
     Ok(())
 }
 
-/// Issue 42: exporters up to 0.22.2 padded `short_version` to three parts
-/// (`18.6.0`). The Version panel trims that padding with `label_replace`, so the
-/// dashboard shows `18.6` whichever exporter it is pointed at.
-///
-/// Prometheus anchors the pattern on both ends, which is what keeps a real
-/// `18.0` from losing its minor; the test applies the panel's own pattern the
-/// same way.
 /// `clamp_min(rate(...), 1)` keeps a divisor away from zero, but `1` is one event per
 /// *second*: below that the result is wrong instead of absent. One fsync of 0.5 s per
 /// minute was shown as 0.008 s. Divide by `(rate(...) > 0)` instead.
@@ -696,6 +694,13 @@ fn dashboard_never_clamps_a_rate_to_one_per_second() -> Result<()> {
     Ok(())
 }
 
+/// Issue 42: exporters up to 0.22.2 padded `short_version` to three parts
+/// (`18.6.0`). The Version panel trims that padding with `label_replace`, so the
+/// dashboard shows `18.6` whichever exporter it is pointed at.
+///
+/// Prometheus anchors the pattern on both ends, which is what keeps a real
+/// `18.0` from losing its minor; the test applies the panel's own pattern the
+/// same way.
 #[test]
 fn version_panel_shows_major_and_minor_for_old_and_new_exporters() -> Result<()> {
     let dashboard: Value = serde_json::from_str(DASHBOARD)?;

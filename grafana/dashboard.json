@@ -2780,7 +2780,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Average write+sync work time per checkpoint (pg_stat_checkpointer write_time+sync_time divided by checkpoints completed, over the last hour). It must stay below checkpoint_timeout (yellow) — if it reaches the timeout the checkpointer cannot finish before the next checkpoint is due and is falling behind (storage bottleneck). Note: because checkpoint_completion_target defaults to 0.9, Postgres paces a timed checkpoint's writes over ~90% of the interval, so on a busy system it is normal for this to sit near ~0.9 x checkpoint_timeout; the red flag is crossing the timeout, not merely being high. This also excludes the log 'total=' value's interpretation. Requires PostgreSQL 17+.",
+      "description": "Average write+sync work time per checkpoint (pg_stat_checkpointer write_time+sync_time divided by checkpoints completed, over the last hour). It must stay below checkpoint_timeout (yellow) — if it reaches the timeout the checkpointer cannot finish before the next checkpoint is due and is falling behind (storage bottleneck). Note: because checkpoint_completion_target defaults to 0.9, Postgres paces a timed checkpoint's writes over ~90% of the interval, so on a busy system it is normal for this to sit near ~0.9 x checkpoint_timeout; the red flag is crossing the timeout, not merely being high. This also excludes the log 'total=' value's interpretation. Requires PostgreSQL 17+. PostgreSQL 17 does not count completed checkpoints, so there the average includes checkpoints skipped on an idle server and is too low when the server is quiet.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2894,7 +2894,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "( rate(pg_stat_checkpointer_write_time_seconds_total{job=\"$job\", instance=\"$instance\"}[1h]) + rate(pg_stat_checkpointer_sync_time_seconds_total{job=\"$job\", instance=\"$instance\"}[1h]) ) / ( ( rate(pg_stat_checkpointer_timed_total{job=\"$job\", instance=\"$instance\"}[1h]) + rate(pg_stat_checkpointer_requested_total{job=\"$job\", instance=\"$instance\"}[1h]) ) > 0 )",
+          "expr": "( rate(pg_stat_checkpointer_write_time_seconds_total{job=\"$job\", instance=\"$instance\"}[1h]) + rate(pg_stat_checkpointer_sync_time_seconds_total{job=\"$job\", instance=\"$instance\"}[1h]) ) / ( ( rate(pg_stat_checkpointer_done_total{job=\"$job\", instance=\"$instance\"}[1h]) or ( rate(pg_stat_checkpointer_timed_total{job=\"$job\", instance=\"$instance\"}[1h]) + rate(pg_stat_checkpointer_requested_total{job=\"$job\", instance=\"$instance\"}[1h]) ) ) > 0 )",
           "legendFormat": "avg write+sync per checkpoint",
           "refId": "A"
         },
@@ -3918,7 +3918,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Database freeze age as a percentage of autovacuum_freeze_max_age. Rising values indicate wraparound risk and make vacuum health a database-level concern, not just a table-level one.",
+      "description": "Database freeze age as a percentage of autovacuum_freeze_max_age. Rising values indicate wraparound risk and make vacuum health a database-level concern, not just a table-level one. At 100% autovacuum starts an aggressive vacuum, which is routine; a value that keeps rising past 100% means that vacuum does not finish or is blocked.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -4009,7 +4009,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Database multixact age as a percentage of autovacuum_multixact_freeze_max_age. Multixact IDs wrap around independently of transaction IDs, so a database can look fine in the freeze age panel and still be at risk here. At 100% autovacuum starts an aggressive vacuum; a value that keeps rising past it means that vacuum does not finish or is blocked.",
+      "description": "Database multixact age as a percentage of autovacuum_multixact_freeze_max_age. Multixact IDs wrap around independently of transaction IDs, so a database can look fine in the freeze age panel and still be at risk here. At 100% autovacuum starts an aggressive vacuum; a value that keeps rising past 100% means that vacuum does not finish or is blocked.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -7854,7 +7854,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "description": "Age of the longest currently-blocked session. High/red means a query is stuck waiting on a lock. To find WHO/WHAT is blocking, run in psql:\n\n```sql\nSELECT blocked.pid AS blocked_pid, left(blocked.query,50) AS blocked_query,\n       blocking.pid AS blocking_pid, left(blocking.query,60) AS blocking_query,\n       blocking.state AS blocking_state\nFROM pg_stat_activity blocked\nJOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS bp(pid) ON true\nJOIN pg_stat_activity blocking ON blocking.pid = bp.pid\nWHERE cardinality(pg_blocking_pids(blocked.pid)) > 0\nORDER BY now()-blocked.query_start DESC;\n```\n\nThen: `SELECT pg_terminate_backend(<blocking_pid>);` or fix the root cause (long/idle-in-transaction sessions, slow UPDATEs from a missing index, blocking DDL).",
+          "description": "Age of the longest currently-blocked session. High/red means a query is stuck waiting on a lock. To find WHO/WHAT is blocking, run in psql:\n\n```sql\nSELECT\n    blocked.pid                                               AS blocked_pid,\n    blocked.usename                                           AS blocked_user,\n    blocked.datname                                           AS datname,\n    round(extract(epoch FROM clock_timestamp() - w.waitstart))::int AS wait_s,\n    left(regexp_replace(left(blocked.query, 256), '\\s+', ' ', 'g'), 50) AS blocked_query,\n    blocking.pid                                              AS blocking_pid,\n    blocking.usename                                          AS blocking_user,\n    blocking.state                                            AS blocking_state,\n    round(extract(epoch FROM now() - blocking.state_change))::int AS blocking_state_age_s,\n    left(regexp_replace(left(blocking.query, 256), '\\s+', ' ', 'g'), 60) AS blocking_query\nFROM pg_stat_activity blocked\nJOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS bp(pid) ON true\nJOIN pg_stat_activity blocking ON blocking.pid = bp.pid\nLEFT JOIN LATERAL (\n    -- the session's own wait, or that of one of its parallel workers\n    SELECT min(l.waitstart) AS waitstart\n    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid\n    WHERE NOT l.granted AND blocked.pid IN (a.pid, a.leader_pid)\n) w ON true\nWHERE cardinality(pg_blocking_pids(blocked.pid)) > 0\nORDER BY wait_s DESC NULLS LAST, blocked_pid\nLIMIT 50;\n```\n\nThen: `SELECT pg_terminate_backend(<blocking_pid>);` or fix the root cause (long/idle-in-transaction sessions, slow UPDATEs from a missing index, blocking DDL).",
           "fieldConfig": {
             "defaults": {
               "color": {
@@ -8099,7 +8099,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "description": "Replication lag in seconds. \n\nVALUES:\n- 0: Primary or caught-up replica\n- >0: Delay behind primary\n\nUse pg_replication_is_replica to distinguish server role.",
+          "description": "Replication lag in seconds. \n\nVALUES:\n- 0: Primary or caught-up replica\n- >0: Delay behind primary\n- No data: the lag is unknown, for example because the standby never reached its primary\n\nUse pg_replication_is_replica to distinguish server role.",
           "fieldConfig": {
             "defaults": {
               "color": {

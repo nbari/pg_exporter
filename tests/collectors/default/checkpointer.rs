@@ -57,6 +57,14 @@ async fn test_checkpointer_collector_has_all_metrics() -> Result<()> {
         );
     }
 
+    // `num_done` came with PostgreSQL 18; before that the counter is absent, not 0.
+    assert_eq!(
+        families
+            .iter()
+            .any(|m| m.name() == "pg_stat_checkpointer_done_total"),
+        server_version_num(&pool).await? >= 180_000
+    );
+
     pool.close().await;
     Ok(())
 }

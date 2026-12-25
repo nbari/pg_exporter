@@ -22,6 +22,7 @@ commonly misunderstood and the most useful for capacity/tuning decisions.
 |---|---|---|
 | `pg_stat_checkpointer_timed_total` | counter | Checkpoints triggered by `checkpoint_timeout` (time-driven) |
 | `pg_stat_checkpointer_requested_total` | counter | Checkpoints triggered by other reasons, primarily WAL volume reaching `max_wal_size` (xlog-driven), plus manual `CHECKPOINT` |
+| `pg_stat_checkpointer_done_total` | counter | Completed checkpoints (PostgreSQL 18+). The two counters above include those skipped because the server was idle |
 | `pg_stat_checkpointer_buffers_written_total` | counter | Buffers written during checkpoints |
 | `pg_stat_checkpointer_write_time_seconds_total` | counter | Cumulative time spent writing buffers, in seconds |
 | `pg_stat_checkpointer_sync_time_seconds_total` | counter | Cumulative time spent syncing buffers, in seconds |
@@ -109,9 +110,10 @@ without understanding the availability tradeoff.
      ```promql
      ( rate(pg_stat_checkpointer_write_time_seconds_total[1h])
      + rate(pg_stat_checkpointer_sync_time_seconds_total[1h]) )
-     / ( rate(pg_stat_checkpointer_timed_total[1h])
-       + rate(pg_stat_checkpointer_requested_total[1h]) )
+     / ( rate(pg_stat_checkpointer_done_total[1h]) > 0 )
      ```
+     PostgreSQL 17 has no `done` counter. Use the sum of `timed` and `requested` there; it
+     includes checkpoints skipped on an idle server, which makes the average too low.
      As this approaches `checkpoint_timeout` (both are in seconds), the checkpointer cannot keep up; a
      longer interval reduces how often this I/O happens.
 

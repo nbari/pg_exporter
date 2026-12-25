@@ -22,6 +22,7 @@ const MIN_PG_STAT_CHECKPOINTER_VERSION: i32 = 170_000;
 /// Exposes `pg_stat_checkpointer` (`PostgreSQL` 17+):
 /// - `pg_stat_checkpointer_timed_total` (`Counter`)
 /// - `pg_stat_checkpointer_requested_total` (`Counter`)
+/// - `pg_stat_checkpointer_done_total` (`Counter`, `PostgreSQL` 18+)
 /// - `pg_stat_checkpointer_buffers_written_total` (`Counter`)
 /// - `pg_stat_checkpointer_write_time_seconds_total` (`Counter`)
 /// - `pg_stat_checkpointer_sync_time_seconds_total` (`Counter`)
@@ -32,6 +33,8 @@ const MIN_PG_STAT_CHECKPOINTER_VERSION: i32 = 170_000;
 pub struct StatCheckpointerCollector {
     timed: IntCounterVec,
     requested: IntCounterVec,
+    /// Checkpoints that did work. `timed` also counts those skipped on an idle server.
+    done: IntCounterVec,
     buffers_written: IntCounterVec,
     write_time: CounterVec,
     sync_time: CounterVec,
@@ -66,11 +69,15 @@ impl StatCheckpointerCollector {
         Self {
             timed: counter(
                 "pg_stat_checkpointer_timed_total",
-                "Number of scheduled checkpoints that have been performed",
+                "Number of scheduled checkpoints, including those skipped because the server was idle",
             ),
             requested: counter(
                 "pg_stat_checkpointer_requested_total",
-                "Number of requested checkpoints that have been performed",
+                "Number of requested checkpoints, including those that were skipped",
+            ),
+            done: counter(
+                "pg_stat_checkpointer_done_total",
+                "Number of checkpoints that have been completed, without those skipped because the server was idle (PostgreSQL 18+)",
             ),
             buffers_written: counter(
                 "pg_stat_checkpointer_buffers_written_total",
@@ -132,6 +139,7 @@ impl Collector for StatCheckpointerCollector {
     fn register_metrics(&self, registry: &Registry) -> Result<()> {
         registry.register(Box::new(self.timed.clone()))?;
         registry.register(Box::new(self.requested.clone()))?;
+        registry.register(Box::new(self.done.clone()))?;
         registry.register(Box::new(self.buffers_written.clone()))?;
         registry.register(Box::new(self.write_time.clone()))?;
         registry.register(Box::new(self.sync_time.clone()))?;
@@ -168,10 +176,12 @@ impl Collector for StatCheckpointerCollector {
                 SELECT
                     num_timed,
                     num_requested,
+                    -- NULL before PostgreSQL 18
+                    (to_jsonb(c) ->> 'num_done')::bigint AS num_done,
                     buffers_written,
                     (GREATEST(write_time, 0) / 1000)::double precision AS write_time_seconds,
                     (GREATEST(sync_time, 0) / 1000)::double precision AS sync_time_seconds
-                FROM pg_stat_checkpointer
+                FROM pg_stat_checkpointer c
                 ",
             )
             .fetch_one(pool)
@@ -184,6 +194,7 @@ impl Collector for StatCheckpointerCollector {
 
             let num_timed: i64 = row.try_get("num_timed")?;
             let num_requested: i64 = row.try_get("num_requested")?;
+            let num_done: Option<i64> = row.try_get("num_done")?;
             let buffers_written: i64 = row.try_get("buffers_written")?;
             // PostgreSQL counts milliseconds; the metric names promise seconds.
             let write_time_seconds: f64 = row.try_get("write_time_seconds")?;
@@ -193,10 +204,12 @@ impl Collector for StatCheckpointerCollector {
             // re-created at the current value rather than incremented.
             self.reset_metrics();
             for (metric, value) in [
-                (&self.timed, num_timed),
-                (&self.requested, num_requested),
-                (&self.buffers_written, buffers_written),
+                (&self.timed, Some(num_timed)),
+                (&self.requested, Some(num_requested)),
+                (&self.done, num_done),
+                (&self.buffers_written, Some(buffers_written)),
             ] {
+                let Some(value) = value else { continue };
                 metric
                     .with_label_values(&NO_LABELS)
                     .inc_by(u64::try_from(value).unwrap_or(0));
@@ -221,10 +234,11 @@ impl Collector for StatCheckpointerCollector {
         })
     }
 
-    /// Removes the five counters.
+    /// Removes the six counters.
     fn reset_metrics(&self) {
         self.timed.reset();
         self.requested.reset();
+        self.done.reset();
         self.buffers_written.reset();
         self.write_time.reset();
         self.sync_time.reset();
